@@ -57,6 +57,11 @@ fun InternetBanner(status: InternetCheck.Status, modifier: Modifier = Modifier) 
             R.string.network_none_title,
             R.string.network_none_text
         )
+        InternetCheck.Status.CAPTIVE -> Triple(
+            Icons.Rounded.WifiOff,
+            R.string.network_captive_title,
+            R.string.network_captive_text
+        )
         else -> Triple(
             Icons.Rounded.SignalCellularAlt1Bar,
             R.string.network_weak_title,

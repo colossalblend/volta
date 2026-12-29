@@ -87,9 +87,8 @@ class VoltaApp : Application() {
             }
         }
 
-        // Wi-Fi ↔ mobile data: the right server group may have changed under the tunnel,
-        // and the node in use may not have survived the hand-over. Checked right away.
-        NetworkWatcher(this, appScope) { _ -> repository.onNetworkChanged() }.start()
+        // Retire stale measurements immediately; only a settled usable path starts a refresh.
+        NetworkWatcher(this, appScope) { repository.onNetworkChanged() }.start { repository.forgetNetwork() }
 
         // Every two minutes while the VPN is on and the screen is on: the sites (Home+LTE
         // only) and the server in use, pinged directly; a dead one or the wrong group

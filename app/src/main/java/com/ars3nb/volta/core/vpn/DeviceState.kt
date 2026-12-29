@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.PowerManager
@@ -45,20 +46,29 @@ object DeviceState {
         )
     }
 
-    /**
-     * The physical network this app sees (it is outside its own VPN, so its default
-     * network is the one under the tunnel).
-     */
-    fun underlying(context: Context): Underlying = runCatching {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return Underlying.OK
-        val net = cm.activeNetwork ?: return Underlying.NONE
-        val caps = cm.getNetworkCapabilities(net) ?: return Underlying.NONE
-        when {
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> Underlying.NONE
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> Underlying.CAPTIVE
-            else -> Underlying.OK
-        }
-    }.getOrDefault(Underlying.OK)
+    // Volta is excluded from its own VPN. Never substitute a standby interface for its default.
+    internal fun defaultPath(context: Context): Pair<Underlying, NetworkCapabilities?> {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val net = cm?.activeNetwork ?: return Underlying.NONE to null
+        val caps = cm.getNetworkCapabilities(net) ?: return Underlying.NONE to null
+        val state = classify(caps, cm.getLinkProperties(net))
+        return if (cm.activeNetwork == net) state to caps else Underlying.NONE to null
+    }
+
+    internal fun classify(caps: NetworkCapabilities, link: LinkProperties?): Underlying = when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> Underlying.NONE
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> Underlying.CAPTIVE
+        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> Underlying.NONE
+        link != null && link.routes.none { it.isDefaultRoute } -> Underlying.NONE
+        // Android validation is a hint, not a prerequisite for reaching a VPN endpoint.
+        else -> Underlying.OK
+    }
+
+    fun underlying(context: Context): Underlying = try {
+        defaultPath(context).first
+    } catch (_: SecurityException) {
+        Underlying.NONE
+    }
 
     private const val LOW_BATTERY_PERCENT = 15
 }

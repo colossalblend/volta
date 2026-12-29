@@ -5,6 +5,8 @@
     <string name="network_airplane_title">No internet: airplane mode is on</string>
     <string name="network_airplane_text">The VPN won\'t work. Turn airplane mode off or connect to Wi-Fi.</string>
     <string name="network_none_title">No internet</string>
+    <string name="network_captive_title">Network sign-in required</string>
+    <string name="network_captive_text">Sign in to this network in Android settings, then try connecting to the VPN again.</string>
     <string name="network_none_text">The VPN can\'t connect. Turn on Wi-Fi or mobile data.</string>
     <string name="network_weak_title">Mobile internet is too weak</string>
     <string name="network_weak_text">2G or no signal: the VPN may not work. Wi-Fi or a better signal will help.</string>
