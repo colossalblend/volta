@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">Autoriser les publicités via le VPN</string>
     <string name="routing_preview_partial">Cet aperçu ne peut pas évaluer toutes les règles.</string>
     <string name="routing_rule_conflict">Plusieurs règles correspondent. Leur priorité détermine le résultat.</string>
+    <string name="desktop_tun">Mode TUN · Expérimental</string>
+    <string name="desktop_tun_risk">Tests en cours. TUN nécessite des droits administrateur et un pilote réseau. Il modifie les routes Windows. Le trafic peut s’interrompre ou contourner le tunnel et révéler votre IP. Aucun basculement automatique vers le proxy. Ce choix vaut aussi pour les connexions automatiques.</string>
+    <string name="desktop_tun_bypass">Les applications exclues peuvent se connecter directement. Le nom .exe couvre toutes les copies dans tous les dossiers. Les processus enfants peuvent porter un autre nom.</string>
+    <string name="desktop_tun_locked">Déconnectez-vous pour modifier TUN ou les exclusions.</string>
+    <string name="desktop_tun_invalid">Saisissez un nom .exe unique sans chemin ni joker.</string>
+    <string name="desktop_tun_accept">J’accepte les risques. Activer TUN</string>
 </resources>

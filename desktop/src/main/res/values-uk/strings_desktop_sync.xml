@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">Дозволити рекламу через VPN</string>
     <string name="routing_preview_partial">Попередня перевірка враховує не всі правила.</string>
     <string name="routing_rule_conflict">Підходять кілька правил. Результат залежить від їхнього пріоритету.</string>
+    <string name="desktop_tun">Режим TUN · Експериментальний</string>
+    <string name="desktop_tun_risk">Випробування тривають. TUN потребує прав адміністратора й мережевого драйвера, змінює маршрути Windows. Трафік може зупинитися або оминути тунель, розкривши вашу IP-адресу. Автопереходу на проксі немає. Вибір зберігається і для автопідключення.</string>
+    <string name="desktop_tun_bypass">Виключені програми можуть підключатися напряму. Ім’я .exe діє на всі копії в усіх папках. Дочірні процеси можуть мати інші імена.</string>
+    <string name="desktop_tun_locked">Відключіться, щоб змінити TUN або винятки.</string>
+    <string name="desktop_tun_invalid">Введіть унікальне ім’я .exe без шляху та масок.</string>
+    <string name="desktop_tun_accept">Приймаю ризики. Увімкнути TUN</string>
 </resources>

@@ -6,4 +6,10 @@
     <string name="desktop_scale">Масштаб окна</string>
     <string name="desktop_keys">Масштаб: Ctrl +/− · Сброс: Ctrl+0 · Разделы: Ctrl+1–6 или Ctrl+Tab</string>
     <string name="desktop_proxy_mismatch">Текущий режим прокси отличается от выбранного. Проверьте настройки прокси Windows.</string>
+    <string name="desktop_tun">Режим TUN · Экспериментальный</string>
+    <string name="desktop_tun_risk">Испытания продолжаются. TUN требует прав администратора и сетевого драйвера, меняет маршруты Windows. Трафик может прерваться или пойти мимо туннеля, раскрыв ваш IP. Автоперехода на прокси нет. Выбор сохраняется и для автоподключения.</string>
+    <string name="desktop_tun_bypass">Исключённые приложения могут выходить напрямую. Имя .exe действует на все копии в любых папках. У дочерних процессов могут быть другие имена.</string>
+    <string name="desktop_tun_locked">Отключитесь, чтобы изменить режим TUN или исключения.</string>
+    <string name="desktop_tun_invalid">Введите уникальное имя .exe без пути и масок.</string>
+    <string name="desktop_tun_accept">Принимаю риски. Включить TUN</string>
 </resources>

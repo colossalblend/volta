@@ -76,13 +76,18 @@ class XrayCore(
 
     /** Starts `xray run -c [configFile]`, its output going to [log]. Tied to Volta's lifetime. */
     fun start(configFile: File, log: File): Process {
+        val process = launch(configFile, log)
+        WinApi.bindToAppLifetime(process.pid())
+        return process
+    }
+
+    /** Tunnel records ownership before requiring successful Windows job assignment. */
+    internal fun launch(configFile: File, log: File): Process {
         log.parentFile?.mkdirs()
-        val process = processBuilder(listOf("run", "-c", configFile.absolutePath))
+        return processBuilder(listOf("run", "-c", configFile.absolutePath))
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
             .start()
-        WinApi.bindToAppLifetime(process.pid())
-        return process
     }
 
     companion object {

@@ -1,6 +1,7 @@
 package com.ars3nb.volta.core.vpn
 
 import com.ars3nb.volta.desktop.platform.WinApi
+import com.ars3nb.volta.desktop.platform.WindowsTun
 import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -47,7 +48,8 @@ object InternetCheck {
         val up: Boolean,
         val loopback: Boolean,
         val virtual: Boolean,
-        val addresses: List<InetAddress>
+        val addresses: List<InetAddress>,
+        val index: Int = 0
     )
 
     /**
@@ -56,7 +58,7 @@ object InternetCheck {
      * internet goes through one, and a false "no internet" would stop a connect that works.
      */
     private val VIRTUAL = listOf(
-        "loopback", "pseudo-interface", "teredo", "isatap", "6to4", "wan miniport", "kernel debug"
+        "loopback", "pseudo-interface", "teredo", "isatap", "6to4", "wan miniport", "kernel debug", "volta"
     )
 
     fun decide(adapters: List<Adapter>): Status {
@@ -83,7 +85,8 @@ object InternetCheck {
             up = runCatching { ni.isUp }.getOrDefault(false),
             loopback = runCatching { ni.isLoopback }.getOrDefault(false),
             virtual = runCatching { ni.isVirtual }.getOrDefault(false),
-            addresses = ni.inetAddresses.toList()
+            addresses = ni.inetAddresses.toList(),
+            index = ni.index
         )
     }
 
@@ -119,7 +122,7 @@ object InternetCheck {
     }
 
     // IP Helper only consults the local route table. No DNS, sockets or packets to these documentation addresses.
-    private fun IpHelper.route(v6: Boolean): Int? {
+    private fun IpHelper.route(v6: Boolean, underlying: List<Adapter>?): Int? {
         val dest = Memory(28).apply {
             clear()
             setShort(0, if (v6) 23 else 2) // SOCKADDR_INET: AF_INET6 / AF_INET
@@ -127,6 +130,20 @@ object InternetCheck {
                 write(8, byteArrayOf(0x20, 1, 0x0d, 0xb8.toByte()), 0, 4)
                 setByte(23, 1)
             } else write(4, byteArrayOf(192.toByte(), 0, 2, 1), 0, 4)
+        }
+        // A TUN default route must never become its own upstream. Query only the
+        // eligible interfaces, both before the inbound starts and while it runs.
+        if (underlying != null) {
+            val routes = underlying.mapNotNull { adapter ->
+                if (adapter.index <= 0 || !adapter.addresses.any { (it is Inet6Address) == v6 && leadsOutside(it) })
+                    return@mapNotNull null
+                val row = Memory(128).apply { clear() }
+                val source = Memory(28).apply { clear() }
+                if (GetBestRoute2(null, adapter.index, null, dest, 0, row, source) != 0 || row.getInt(8) != adapter.index)
+                    return@mapNotNull null
+                (adapter.index * 31 + row.getByteArray(44, 28).contentHashCode()) * 31 + source.getByteArray(0, 28).contentHashCode()
+            }
+            return routes.takeIf { it.isNotEmpty() }?.sorted()?.hashCode()
         }
         val index = IntByReference()
         when (GetBestInterfaceEx(dest, index)) {
@@ -142,7 +159,15 @@ object InternetCheck {
         return (index.value * 31 + gateway) * 31 + source.getByteArray(0, 28).contentHashCode()
     }
 
-    internal fun path(): Path {
+    private val tunAddresses by lazy {
+        setOf(InetAddress.getByName(WindowsTun.V4), InetAddress.getByName(WindowsTun.V6))
+    }
+
+    internal fun underlying(adapter: Adapter): Boolean = decide(listOf(adapter)) == Status.OK &&
+        !adapter.displayName.contains("wintun", true) && !adapter.name.contains("wintun", true) &&
+        adapter.addresses.none { it in tunAddresses }
+
+    internal fun path(underTun: Boolean = false): Path {
         val api = helper
         if (api != null) {
             // Available since Windows 10 2004. Local-only or unknown NCSI is not proof of a portal.
@@ -152,22 +177,24 @@ object InternetCheck {
             }.getOrDefault(false)
             if (portal) return Path(Status.PORTAL, null, null)
             runCatching {
-                val v4 = api.route(false)
-                val v6 = api.route(true)
+                val underlying = if (!underTun) null else read().filter(::underlying)
+                val v4 = api.route(false, underlying)
+                val v6 = api.route(true, underlying)
                 return Path(if (v4 == null && v6 == null) Status.NO_NETWORK else Status.OK, v4, v6)
             }
         }
         val adapters = runCatching { read() }.getOrDefault(emptyList())
-        val active = adapters.filter { decide(listOf(it)) == Status.OK }
-        return Path(decide(adapters), active.map { it.name.hashCode() to it.addresses.toSet() }.toSet().hashCode(), null)
+        val active = adapters.filter { if (underTun) underlying(it) else decide(listOf(it)) == Status.OK }
+        val status = if (underTun && active.isEmpty()) Status.NO_NETWORK else decide(adapters)
+        return Path(status, active.map { it.name.hashCode() to it.addresses.toSet() }.toSet().hashCode(), null)
     }
 
     fun status(): Status = path().status
 
-    internal fun watchPaths(everyMs: Long = 2_000L): Flow<Event> = flow {
+    internal fun watchPaths(everyMs: Long = 2_000L, sample: () -> Path = { path() }): Flow<Event> = flow {
         val tracker = Tracker()
         while (true) {
-            emit(tracker.observe(path(), System.nanoTime() / 1_000_000, System.currentTimeMillis()))
+            emit(tracker.observe(sample(), System.nanoTime() / 1_000_000, System.currentTimeMillis()))
             delay(everyMs)
         }
     }.distinctUntilChanged()

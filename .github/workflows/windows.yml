@@ -92,42 +92,13 @@ jobs:
           echo "installer pages drawn: $N"
           [ "$N" -ge 24 ] || { echo "::error title=Installer pages::only $N of 24 pages drawn"; exit 1; }
 
-      # The very Xray release the Android app runs: its version is read from the core
-      # committed in app/libs/libv2ray.aar (a Go pseudo-version names the commit), the
-      # release tag on that commit is looked up, and the official Windows build of it is
-      # downloaded and checked against the release's own SHA-256. geoip.dat and
-      # geosite.dat come out of the same AAR, so both apps route with the same lists.
+      # TUN requires the pinned Windows binary. The checked-in Android fallback can be older.
       - name: Xray version
         id: xver
         run: |
           set -euo pipefail
           W="$VOLTA_TMP/core"; mkdir -p "$W"
-          python - <<'EOF' > "$W/aar-version"
-          import re, zipfile
-          with zipfile.ZipFile('app/libs/libv2ray.aar') as z:
-              data = z.read('jni/arm64-v8a/libgojni.so')
-          m = re.search(rb'dep\tgithub\.com/xtls/xray-core\t(v[^\t\n]+)', data)
-          print(m.group(1).decode() if m else '')
-          EOF
-          AAR_VER=$(tr -d '\r\n' < "$W/aar-version")
-          echo "Android core: ${AAR_VER:-unknown}"
-          REFS=$(git ls-remote --tags https://github.com/XTLS/Xray-core \
-            || { sleep 20; git ls-remote --tags https://github.com/XTLS/Xray-core; })
-          HASH=""
-          if [[ "$AAR_VER" =~ -([0-9a-f]{12})$ ]]; then
-            HASH="${BASH_REMATCH[1]}"
-          elif [ -n "$AAR_VER" ]; then
-            HASH=$(awk -v t="refs/tags/$AAR_VER" '$2==t || $2==t"^{}" {print substr($1,1,12)}' <<<"$REFS" | tail -1)
-          fi
-          TAG=""
-          if [ -n "$HASH" ]; then
-            TAG=$(awk -v h="$HASH" 'substr($1,1,12)==h {sub("refs/tags/","",$2); sub("\\^\\{\\}","",$2); print $2}' <<<"$REFS" \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v1\.' | head -1 || true)
-          fi
-          if [ -z "$TAG" ]; then
-            TAG=$(tr -d '[:space:]' < desktop/xray.version)
-            echo "::warning title=Xray version::no release tag on the Android core ($AAR_VER); using $TAG from desktop/xray.version"
-          fi
+          TAG=$(tr -d '[:space:]' < desktop/xray.version)
           echo "Windows core: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -178,6 +149,7 @@ jobs:
           python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$D/xray.zip" "$W/xray"
           ls -la "$W/xray"
           cp "$W/xray/xray.exe" "$OUT/xray.exe"
+          python .github/scripts/verify.py wintun
           cp "$W/xray/LICENSE" "$OUT/xray-LICENSE.txt" 2>/dev/null || true
           python - "$OUT" <<'EOF' || { echo "::warning title=Geo lists::not in the AAR, using the release's"; cp "$W/xray/geoip.dat" "$W/xray/geosite.dat" "$OUT/"; }
           import sys, zipfile

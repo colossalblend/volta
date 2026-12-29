@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">السماح بالإعلانات عبر VPN</string>
     <string name="routing_preview_partial">لا يمكن لهذه المعاينة تقييم جميع القواعد.</string>
     <string name="routing_rule_conflict">تنطبق عدة قواعد. تعتمد النتيجة على أولويتها.</string>
+    <string name="desktop_tun">وضع TUN · تجريبي</string>
+    <string name="desktop_tun_risk">الاختبارات مستمرة. يتطلب TUN صلاحيات المسؤول وبرنامج تشغيل للشبكة ويغيّر مسارات Windows. قد تتوقف حركة البيانات أو تتجاوز النفق فينكشف عنوان IP الخاص بك. لن يحدث تبديل تلقائي إلى الوكيل. يُحفظ هذا الاختيار للاتصالات التلقائية أيضًا.</string>
+    <string name="desktop_tun_bypass">قد تتصل التطبيقات المستثناة مباشرة. ينطبق اسم ‎.exe على جميع النسخ في كل المجلدات. قد تحمل العمليات الفرعية أسماء أخرى.</string>
+    <string name="desktop_tun_locked">افصل الاتصال لتعديل TUN أو الاستثناءات.</string>
+    <string name="desktop_tun_invalid">أدخل اسم ‎.exe فريدًا دون مسار أو أحرف بدل.</string>
+    <string name="desktop_tun_accept">أقبل المخاطر. تفعيل TUN</string>
 </resources>

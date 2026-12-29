@@ -75,8 +75,22 @@ data class AppSettings(
      * Android settings a backup brought that Windows has no use for (per-app lists, MTU,
      * battery saver…), kept so the next backup carries them back to a phone.
      */
-    val foreign: Map<String, Any> = emptyMap()
+    val foreign: Map<String, Any> = emptyMap(),
+    /** Local opt-in only. Keep the proxy preference for when TUN is explicitly turned off. */
+    val tunEnabled: Boolean = false,
+    val tunBypassProcesses: List<String> = emptyList()
 )
+
+private val reservedDevice = Regex("(?:con|prn|aux|nul|com[1-9]|lpt[1-9])")
+
+/** An exact Windows image name, never a path, wildcard or command line. */
+internal fun tunProcessName(input: String): String? {
+    val name = input.trim(' ').lowercase()
+    if (name.length !in 5..255 || !name.endsWith(".exe") || name == "xray.exe") return null
+    val stem = name.dropLast(4)
+    if (stem.first() == '.' || stem.last() in " ." || reservedDevice.matches(stem.substringBefore('.'))) return null
+    return name.takeIf { stem.all { it.isLetterOrDigit() || it in " ._-()" } }
+}
 
 /** Everything Volta remembers, saved as one JSON file. */
 data class StoreData(
@@ -210,6 +224,9 @@ class Store(private val file: File) {
         val file = JsonParser.parseString(text).asJsonObject
         val defaults = gson.toJsonTree(AppSettings()).asJsonObject
         file.get("settings")?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()?.forEach { (k, v) ->
+            // Do not let Gson coerce a legacy string such as "true" into consent.
+            if (k == "tunEnabled" && (!v.isJsonPrimitive || !v.asJsonPrimitive.isBoolean)) return@forEach
+            if (k == "tunBypassProcesses" && (!v.isJsonArray || v.asJsonArray.any { !it.isJsonPrimitive || !it.asJsonPrimitive.isString })) return@forEach
             if (!v.isJsonNull) defaults.add(k, v)
         }
         file.add("settings", defaults)
@@ -237,6 +254,7 @@ class Store(private val file: File) {
                     pingType = st.pingType ?: PingType.REAL_DELAY,
                     adBlock = st.adBlock ?: AdBlockMode.OFF,
                     bypassSites = (st.bypassSites ?: emptyList()).filterNotNull(),
+                    tunBypassProcesses = (st.tunBypassProcesses ?: emptyList()).filterNotNull().mapNotNull(::tunProcessName).distinct(),
                     foreign = st.foreign ?: emptyMap(),
                     autoSubscription = st.autoSubscription.coerceAtLeast(0),
                     serversView = (st.serversView ?: ServersView()).let { v ->

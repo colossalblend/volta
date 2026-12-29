@@ -222,6 +222,12 @@ fun HomeScreen(
                             onAdd = actions.onOpenImport.takeIf { hasServers }
                         )
                         // As on Android: no network, a check OpenFlux waits for, a newer build.
+                        if (state.settings.tunEnabled) {
+                            Text(stringResource(R.string.desktop_tun), style = MaterialTheme.typography.labelLarge)
+                            if (state.settings.tunBypassProcesses.isNotEmpty()) {
+                                Text(stringResource(R.string.desktop_tun_bypass), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         InternetBanner(rt.internet)
                         (openFlux as? OpenFluxRunner.Status.Captcha)?.let { captcha ->
                             OpenFluxCaptchaBanner(

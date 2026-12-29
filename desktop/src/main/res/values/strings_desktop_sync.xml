@@ -6,4 +6,10 @@
     <string name="desktop_scale">Window zoom</string>
     <string name="desktop_keys">Zoom: Ctrl +/− · Reset: Ctrl+0 · Pages: Ctrl+1–6 or Ctrl+Tab</string>
     <string name="desktop_proxy_mismatch">The current proxy mode differs from your selection. Check Windows proxy settings.</string>
+    <string name="desktop_tun">TUN mode · Experimental</string>
+    <string name="desktop_tun_risk">Testing is ongoing. TUN needs administrator rights and a network driver. It changes Windows routes. Traffic may stop or bypass the tunnel, exposing your IP. No automatic fallback to proxy. This choice persists, including for automatic connections.</string>
+    <string name="desktop_tun_bypass">Excluded apps may connect directly. An .exe name matches all copies, regardless of folder. Child processes may use other names.</string>
+    <string name="desktop_tun_locked">Disconnect before changing TUN or its exclusions.</string>
+    <string name="desktop_tun_invalid">Enter a unique .exe name without a path or wildcards.</string>
+    <string name="desktop_tun_accept">I accept the risks. Enable TUN</string>
 </resources>

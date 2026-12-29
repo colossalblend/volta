@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">اجازه به تبلیغات از طریق VPN</string>
     <string name="routing_preview_partial">در این پیش‌نمایش نمی‌توان همهٔ قوانین را ارزیابی کرد.</string>
     <string name="routing_rule_conflict">چند قانون مطابقت دارند. نتیجه به اولویت آن‌ها بستگی دارد.</string>
+    <string name="desktop_tun">حالت TUN · آزمایشی</string>
+    <string name="desktop_tun_risk">آزمایش ادامه دارد. TUN به دسترسی مدیر و درایور شبکه نیاز دارد و مسیرهای ویندوز را تغییر می‌دهد. ممکن است ترافیک قطع شود یا با عبور از خارج تونل، IP شما را آشکار کند. تغییر خودکار به پراکسی انجام نمی‌شود. این انتخاب برای اتصال خودکار هم ذخیره می‌شود.</string>
+    <string name="desktop_tun_bypass">برنامه‌های مستثنا ممکن است مستقیم متصل شوند. نام .exe شامل همهٔ نسخه‌ها در تمام پوشه‌هاست. فرایندهای فرزند ممکن است نام دیگری داشته باشند.</string>
+    <string name="desktop_tun_locked">برای تغییر TUN یا استثناها، اتصال را قطع کنید.</string>
+    <string name="desktop_tun_invalid">نام یکتای .exe را بدون مسیر یا نویسهٔ جایگزین وارد کنید.</string>
+    <string name="desktop_tun_accept">خطرها را می‌پذیرم. فعال کردن TUN</string>
 </resources>

@@ -52,6 +52,24 @@ def download(key, dest):
     verify(dest, pins[key + '_SHA256'])
 
 
+def wintun():
+    if not windows:
+        raise SystemExit('Wintun requires a Windows runner')
+    reports.mkdir(exist_ok=True)
+    resources.mkdir(parents=True, exist_ok=True)
+    verify(core, pins['WINDOWS_EXE_SHA256'])
+    url = 'https://www.wintun.net/builds/wintun-0.14.1.zip'
+    archive_path = temp / 'wintun.zip'
+    report(url)
+    subprocess.run(['curl', '-fsS', '--retry', '3', '-o', archive_path, url], check=True)
+    verify(archive_path, '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51')
+    with ZipFile(archive_path) as archive:
+        (resources / 'wintun.dll').write_bytes(archive.read('wintun/bin/amd64/wintun.dll'))
+        (resources / 'LICENSE-Wintun').write_bytes(archive.read('wintun/LICENSE.txt'))
+    verify(resources / 'wintun.dll', 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce')
+    verify(resources / 'LICENSE-Wintun', '183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2')
+
+
 def prepare():
     reports.mkdir(exist_ok=True)
     resources.mkdir(parents=True, exist_ok=True)
@@ -78,7 +96,9 @@ def prepare():
     with ZipFile(archive_path) as archive:
         core.write_bytes(archive.read(core.name))
     verify(core, pins['WINDOWS_EXE_SHA256'] if windows else None)
-    if not windows:
+    if windows:
+        wintun()
+    else:
         core.chmod(0o755)
     version = subprocess.check_output([core, 'version'], text=True).splitlines()[0]
     if version.split()[1] != tag[1:]:
@@ -169,7 +189,7 @@ def package():
     if windows:
         app = Path('desktop/build/compose/binaries/main/app/Volta')
         verify(app / 'Volta.exe')
-        for name in (*geo, 'xray.exe', 'openflux.exe', 'voltaproxy.exe'):
+        for name in (*geo, 'xray.exe', 'wintun.dll', 'LICENSE-Wintun', 'openflux.exe', 'voltaproxy.exe'):
             packaged, = app.rglob(name)
             verify(packaged, verify(resources / name), f'packaged/{name}')
         archive = shutil.make_archive(str(tested / 'Volta-windows-x64'), 'zip', app.parent, app.name)
@@ -193,4 +213,4 @@ def package():
 
 
 if __name__ == '__main__':
-    {'prepare': prepare, 'helpers': helpers, 'configs': configs, 'package': package}[sys.argv[1]]()
+    {'prepare': prepare, 'wintun': wintun, 'helpers': helpers, 'configs': configs, 'package': package}[sys.argv[1]]()

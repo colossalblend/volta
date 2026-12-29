@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">VPN арқылы жарнамаға рұқсат беру</string>
     <string name="routing_preview_partial">Алдын ала тексеру барлық ережелерді қамтымайды.</string>
     <string name="routing_rule_conflict">Бірнеше ереже сәйкес келеді. Нәтиже олардың басымдығына байланысты.</string>
+    <string name="desktop_tun">TUN режимі · Эксперименттік</string>
+    <string name="desktop_tun_risk">Сынақ жалғасуда. TUN әкімші құқықтары мен желі драйверін қажет етеді және Windows бағыттарын өзгертеді. Трафик тоқтауы немесе туннельді айналып өтіп, IP мекенжайыңызды ашуы мүмкін. Проксиге автоматты ауысу жоқ. Таңдау автоматты қосылымдарға да сақталады.</string>
+    <string name="desktop_tun_bypass">Ерекшеліктер тізіміндегі қолданбалар тікелей қосылуы мүмкін. .exe атауы барлық қалтадағы көшірмелерге қатысты. Еншілес процестердің атаулары өзгеше болуы мүмкін.</string>
+    <string name="desktop_tun_locked">TUN немесе ерекшеліктерді өзгерту үшін қосылымды ажыратыңыз.</string>
+    <string name="desktop_tun_invalid">Жол мен маскасыз бірегей .exe атауын енгізіңіз.</string>
+    <string name="desktop_tun_accept">Тәуекелдерді қабылдаймын. TUN қосу</string>
 </resources>

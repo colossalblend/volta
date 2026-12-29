@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">VPN orqali reklamaga ruxsat berish</string>
     <string name="routing_preview_partial">Dastlabki tekshiruv barcha qoidalarni hisobga olmaydi.</string>
     <string name="routing_rule_conflict">Bir nechta qoida mos keladi. Natija ularning ustuvorligiga bog‘liq.</string>
+    <string name="desktop_tun">TUN rejimi · Tajribaviy</string>
+    <string name="desktop_tun_risk">Sinovlar davom etmoqda. TUN administrator huquqlari va tarmoq drayverini talab qiladi, Windows yo‘nalishlarini o‘zgartiradi. Trafik to‘xtashi yoki tunneldan tashqarida o‘tib, IP manzilingizni oshkor qilishi mumkin. Proksiga avtomatik o‘tilmaydi. Tanlov avtomatik ulanishlar uchun ham saqlanadi.</string>
+    <string name="desktop_tun_bypass">Istisno qilingan ilovalar bevosita ulanishi mumkin. .exe nomi barcha papkalardagi nusxalarga tegishli. Quyi jarayonlar boshqa nomda bo‘lishi mumkin.</string>
+    <string name="desktop_tun_locked">TUN yoki istisnolarni o‘zgartirish uchun ulanishni uzing.</string>
+    <string name="desktop_tun_invalid">Yo‘l va niqobsiz takrorlanmagan .exe nomini kiriting.</string>
+    <string name="desktop_tun_accept">Xatarlarni qabul qilaman. TUN rejimini yoqish</string>
 </resources>

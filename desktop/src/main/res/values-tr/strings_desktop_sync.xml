@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">VPN üzerinden reklamlara izin ver</string>
     <string name="routing_preview_partial">Önizlemede tüm kurallar değerlendirilemez.</string>
     <string name="routing_rule_conflict">Birden fazla kural eşleşiyor. Sonucu kuralların önceliği belirler.</string>
+    <string name="desktop_tun">TUN modu · Deneysel</string>
+    <string name="desktop_tun_risk">Testler sürüyor. TUN yönetici hakları ve ağ sürücüsü gerektirir, Windows rotalarını değiştirir. Trafik durabilir veya tüneli atlayıp IP adresinizi açığa çıkarabilir. Proxy moduna otomatik geçiş yoktur. Seçim otomatik bağlantılar için de kaydedilir.</string>
+    <string name="desktop_tun_bypass">Hariç tutulan uygulamalar doğrudan bağlanabilir. .exe adı tüm klasörlerdeki kopyaları kapsar. Alt işlemlerin adları farklı olabilir.</string>
+    <string name="desktop_tun_locked">TUN veya istisnaları değiştirmek için bağlantıyı kesin.</string>
+    <string name="desktop_tun_invalid">Yol veya joker karakter içermeyen benzersiz bir .exe adı girin.</string>
+    <string name="desktop_tun_accept">Riskleri kabul ediyorum. TUN modunu aç</string>
 </resources>

@@ -2,6 +2,10 @@ package com.ars3nb.volta.desktop.core
 
 import com.ars3nb.volta.desktop.AppPaths
 import com.ars3nb.volta.desktop.platform.SystemProxy
+import com.ars3nb.volta.desktop.platform.WindowsTun
+import com.ars3nb.volta.desktop.platform.WinApi
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -28,6 +32,24 @@ class Tunnel(
     val systemProxy: SystemProxy
 ) {
     class StartException(message: String) : Exception(message)
+
+    @Volatile private var ownsTun = false
+    @Volatile var cleanupFailed = false
+        private set
+
+    val tunActive: Boolean get() = ownsTun && isRunning && !cleanupFailed
+
+    private fun tunReady(): Boolean = try {
+        WindowsTun.verifyReady()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    } catch (_: LinkageError) {
+        false
+    }
+
+    private fun released(): Boolean = !ownsTun || runCatching { WindowsTun.verifyStopped() }.getOrDefault(false)
 
     @Volatile
     private var process: Process? = null
@@ -61,33 +83,51 @@ class Tunnel(
         preferredHttp: Int,
         buildConfig: (LocalPorts) -> String,
         onExit: (Int) -> Unit,
-        ensureCurrent: () -> Unit = {}
+        ensureCurrent: () -> Unit = {},
+        tunProcesses: List<String>? = null
     ): LocalPorts {
         ensureCurrent()
-        stop(restoreProxy = false)
+        if (tunProcesses != null && (paths.proxyBackup.exists() || systemProxy.isApplied()))
+            throw StartException("TUN: system proxy")
+        if (!stop(restoreProxy = false)) throw StartException("TUN: cleanup")
         val ports = choosePorts(preferredSocks, preferredHttp)
-        val config = buildConfig(ports)
         if (!core.isPresent) throw StartException("xray.exe")
-        paths.runDir.mkdirs()
-        val file = File(paths.runDir, "config.json")
-        file.writeText(config)
-        if (paths.coreLog.length() > 2L * 1024 * 1024) paths.coreLog.delete()
-        runCatching { paths.logDir.mkdirs(); paths.coreLog.appendText("\n---- ${java.time.LocalDateTime.now()}\n") }
         ensureCurrent()
-        stopping = false
-        val p = try {
-            core.start(file, paths.coreLog)
+        val p: Process
+        try {
+            val config = prepareConfig(buildConfig(ports), tunProcesses) { json, apps ->
+                val resources = AppPaths.resourcesDir()
+                if (core.exe.canonicalFile != AppPaths.xrayExe(resources).canonicalFile) throw StartException("TUN: xray.exe")
+                WindowsTun.prepare(resources, json, apps).also { ownsTun = true }
+            }
+            ensureCurrent()
+            paths.runDir.mkdirs()
+            val file = File(paths.runDir, "config.json")
+            file.writeText(config)
+            if (paths.coreLog.length() > 2L * 1024 * 1024) paths.coreLog.delete()
+            runCatching { paths.logDir.mkdirs(); paths.coreLog.appendText("\n---- ${java.time.LocalDateTime.now()}\n") }
+            ensureCurrent()
+            stopping = false
+            p = core.launch(file, paths.coreLog)
+            process = p
+            val bound = WinApi.bindToAppLifetime(p.pid())
+            if (ownsTun) {
+                if (!bound) throw StartException("TUN: Windows job")
+                paths.corePid.writeText(p.pid().toString())
+            } else runCatching { paths.corePid.writeText(p.pid().toString()) }
+            if (!Ports.awaitListening(listOf(ports.socks, ports.http, ports.exitCheck), p, 8_000)) {
+                val why = if (p.isAlive) "timeout" else "exit ${p.exitValue()}"
+                throw StartException(if (ownsTun) "TUN: $why" else paths.coreLog.tailLines(3).ifBlank { why })
+            }
+            ensureCurrent()
+            if (ownsTun && !tunReady()) throw StartException("TUN: adapter or routes unavailable")
+            ensureCurrent()
+            if (!p.isAlive) throw StartException("exit ${p.exitValue()}")
         } catch (e: Exception) {
-            throw StartException(e.message ?: e.toString())
+            stop(restoreProxy = false)
+            if (e is CancellationException || e is StartException) throw e
+            throw StartException(if (tunProcesses != null) "TUN: ${e.javaClass.simpleName}" else e.message.orEmpty())
         }
-        runCatching { paths.corePid.writeText(p.pid().toString()) }
-        if (!Ports.awaitListening(listOf(ports.socks, ports.http, ports.exitCheck), p, 8_000)) {
-            val alive = p.isAlive
-            p.destroyForcibly()
-            val why = paths.coreLog.tailLines(3).ifBlank { if (alive) "timeout" else "exit ${runCatching { p.exitValue() }.getOrNull()}" }
-            throw StartException(why)
-        }
-        process = p
         this.ports = ports
         p.onExit().thenAccept { gone ->
             synchronized(this) {
@@ -96,7 +136,11 @@ class Tunnel(
                 this.ports = null
                 if (!stopping) {
                     // Nobody may be left pointing at a dead port.
-                    systemProxy.restore()
+                    if (ownsTun) {
+                        cleanupFailed = !released()
+                        ownsTun = cleanupFailed
+                    } else systemProxy.restore()
+                    if (!cleanupFailed) runCatching { paths.corePid.delete() }
                     onExit(runCatching { gone.exitValue() }.getOrDefault(-1))
                 }
             }
@@ -117,33 +161,40 @@ class Tunnel(
         onExit: (Int) -> Unit,
         fallbackSocks: Int,
         fallbackHttp: Int,
-        ensureCurrent: () -> Unit = {}
+        ensureCurrent: () -> Unit = {},
+        tunProcesses: List<String>? = null
     ): LocalPorts {
         val old = ports
-        return start(old?.socks ?: fallbackSocks, old?.http ?: fallbackHttp, buildConfig, onExit, ensureCurrent)
+        if (old != null && ownsTun != (tunProcesses != null)) throw StartException("TUN: mode changed")
+        return start(old?.socks ?: fallbackSocks, old?.http ?: fallbackHttp, buildConfig, onExit, ensureCurrent, tunProcesses)
     }
 
     /** Points Windows at the tunnel. */
     @Synchronized
     fun applySystemProxy(bypass: List<String> = emptyList()): Boolean {
+        if (ownsTun || cleanupFailed) return false
         val p = ports ?: return false
         return systemProxy.apply(p.http, bypass)
     }
 
     @Synchronized
-    fun stop(restoreProxy: Boolean = true) {
+    fun stop(restoreProxy: Boolean = true): Boolean {
         stopping = true
-        if (restoreProxy) systemProxy.restore()
+        if (restoreProxy && !ownsTun) systemProxy.restore()
         val p = process
-        process = null
         ports = null
         if (p != null) {
-            p.destroy()
-            if (!runCatching { p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)) {
-                p.destroyForcibly()
+            runCatching { p.destroy() }
+            if (!runCatching { p.waitFor(3, TimeUnit.SECONDS) }.getOrDefault(false)) {
+                runCatching { p.destroyForcibly().waitFor(3, TimeUnit.SECONDS) }
             }
         }
+        cleanupFailed = p?.isAlive == true || !released()
+        if (cleanupFailed) return false
+        process = null
+        ownsTun = false
         runCatching { paths.corePid.delete() }
+        return true
     }
 
     /**
@@ -152,7 +203,8 @@ class Tunnel(
      */
     fun check(timeoutMs: Int = 8_000): Boolean {
         val p = ports ?: return false
-        return CHECK_URLS.any { url -> ports === p && answers(p.exitCheck, url, timeoutMs) } && ports === p && isRunning
+        return CHECK_URLS.any { url -> ports === p && answers(p.exitCheck, url, timeoutMs) } &&
+            (!ownsTun || tunReady()) && ports === p && isRunning
     }
 
     /**
@@ -172,7 +224,7 @@ class Tunnel(
             verdict.complete(false)
         }
         return try {
-            verdict.await() && ports === p && isRunning
+            verdict.await() && (!ownsTun || tunReady()) && ports === p && isRunning
         } finally {
             // The calls still waiting are left to their own timeouts, not waited for.
             race.cancel()
@@ -205,6 +257,20 @@ class Tunnel(
     }
 
     companion object {
+        /** Null is proxy mode; an empty exclusion list still requires a working TUN. */
+        internal fun prepareConfig(json: String, processes: List<String>?, prepare: (String, List<String>) -> String): String {
+            if (processes == null) return json
+            return try {
+                prepare(json, processes).also { require(it.isNotBlank() && it != json) { "Missing TUN inbound" } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw StartException("TUN: ${e.message.orEmpty()}")
+            } catch (_: LinkageError) {
+                throw StartException("TUN: Windows API")
+            }
+        }
+
         internal fun validResponse(code: Int) = code == 204
 
         val CHECK_URLS = listOf(

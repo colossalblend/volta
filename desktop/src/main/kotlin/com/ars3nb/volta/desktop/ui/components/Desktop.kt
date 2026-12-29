@@ -53,7 +53,7 @@ internal data class ProxyStatus(val title: String, val ports: String, val mismat
 
 /** Preferences are for the next start. Only the running core knows which ports it got. */
 internal fun VoltaUiState.proxyStatus(strings: Strings): ProxyStatus? {
-    if (!isConnected || runtime.switching != null) return null
+    if (settings.tunEnabled || !isConnected || runtime.switching != null) return null
     val ports = runtime.ports ?: return null
     return ProxyStatus(
         title = if (runtime.proxyActive) strings.proxyOnTitle else strings.proxyLocalTitle,

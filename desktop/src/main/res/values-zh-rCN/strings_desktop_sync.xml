@@ -17,4 +17,10 @@
     <string name="routing_ad_exception">允许广告通过 VPN</string>
     <string name="routing_preview_partial">此预览无法评估所有规则。</string>
     <string name="routing_rule_conflict">匹配多条规则。结果取决于规则的优先级。</string>
+    <string name="desktop_tun">TUN 模式 · 实验性</string>
+    <string name="desktop_tun_risk">仍在测试中。TUN 需要管理员权限和网络驱动程序，会更改 Windows 路由。流量可能中断或绕过隧道，暴露你的 IP 地址。不会自动切换到代理模式。此选择也会保存并用于自动连接。</string>
+    <string name="desktop_tun_bypass">排除的应用可能直接联网。.exe 名称匹配所有文件夹中的同名程序。子进程可能使用其他名称。</string>
+    <string name="desktop_tun_locked">请先断开连接，再更改 TUN 或排除项。</string>
+    <string name="desktop_tun_invalid">请输入不重复的 .exe 文件名，不含路径或通配符。</string>
+    <string name="desktop_tun_accept">我接受风险，启用 TUN</string>
 </resources>

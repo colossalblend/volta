@@ -4,6 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,6 +40,8 @@ import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,12 +53,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ars3nb.volta.data.model.ConnectMode
+import com.ars3nb.volta.data.model.VpnConnectionState
+import com.ars3nb.volta.desktop.ConnectPhase
+import com.ars3nb.volta.desktop.data.tunProcessName
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -166,7 +174,7 @@ fun SettingsScreen(
                         }
                     }
                 }
-                SwitchRow(
+                if (!st.tunEnabled) SwitchRow(
                     icon = Icons.Rounded.SettingsEthernet,
                     tint = if (proxy?.mismatch == true) palette.fair else primary,
                     title = s.systemProxyTitle,
@@ -208,6 +216,7 @@ fun SettingsScreen(
             }
         }
 
+        item(key = "tun") { TunSettings(state, controller) }
         item(key = "windows-title") { SectionHeader(s.secWindows) }
         item(key = "windows") {
             VoltaCard(contentPadding = 10) {
@@ -454,6 +463,94 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+internal fun VoltaUiState.canEditTun(): Boolean = vpnState == VpnConnectionState.DISCONNECTED &&
+    phase == ConnectPhase.IDLE && runtime.switching == null && runtime.ports == null && !runtime.proxyActive && !busy
+
+@Composable
+private fun TunSettings(state: VoltaUiState, controller: VoltaController) {
+    val s = LocalStrings.current
+    val enabled = state.settings.tunEnabled
+    val editable = state.canEditTun()
+    val names = state.settings.tunBypassProcesses
+    val title = stringResource(R.string.desktop_tun)
+    val risk = stringResource(R.string.desktop_tun_risk)
+    val bypass = stringResource(R.string.desktop_tun_bypass)
+    var confirm by remember(editable, enabled, names) { mutableStateOf(false) }
+    var draft by remember(editable, enabled) { mutableStateOf("") }
+    val candidate = tunProcessName(draft)?.takeUnless { it in names }
+
+    fun changeNames(next: List<String>) {
+        val current = controller.ui.value
+        if (current.canEditTun() && current.settings.tunEnabled && current.settings.tunBypassProcesses == names) {
+            controller.setTunBypassProcesses(next)
+            draft = ""
+        }
+    }
+
+    VoltaCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Switch(checked = enabled, enabled = editable, modifier = Modifier.semantics { contentDescription = title },
+                onCheckedChange = { requested ->
+                    if (requested) confirm = true
+                    else if (controller.ui.value.canEditTun()) controller.setTunEnabled(false)
+                })
+        }
+        Hint(risk)
+        if (!editable) {
+            Text(stringResource(R.string.desktop_tun_locked), style = MaterialTheme.typography.labelMedium)
+            if (state.vpnState == VpnConnectionState.ERROR) {
+                TextButton(onClick = { controller.disconnect() }) { Text(s.trayDisconnect) }
+            }
+        }
+        if (enabled) {
+            Spacer(Modifier.height(12.dp))
+            Hint(bypass)
+            names.forEach { name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(enabled = editable, onClick = { changeNames(names - name) },
+                        modifier = Modifier.semantics { contentDescription = "${s.delete}: $name" }) { Text(s.delete) }
+                }
+            }
+            if (names.size >= 256) {
+                Hint("${names.size} / 256")
+            } else if (editable) {
+                fun add() { candidate?.let { changeNames(names + it) } }
+                OutlinedTextField(
+                    value = draft, onValueChange = { draft = it }, singleLine = true,
+                    label = { Text(".exe") }, placeholder = { Text("example.exe") },
+                    isError = draft.isNotEmpty() && candidate == null,
+                    trailingIcon = { TextButton(enabled = candidate != null, onClick = ::add) { Text(s.add) } },
+                    modifier = Modifier.fillMaxWidth().onEnter { add() }
+                )
+                if (draft.isNotEmpty() && candidate == null) Hint(stringResource(R.string.desktop_tun_invalid))
+            }
+        }
+    }
+    if (confirm && editable && !enabled) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(risk)
+                Text(bypass)
+                names.forEach { Text(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                confirm = false
+                val current = controller.ui.value
+                if (current.canEditTun() && !current.settings.tunEnabled && current.settings.tunBypassProcesses == names) {
+                    controller.setTunEnabled(true)
+                }
+            }) { Text(stringResource(R.string.desktop_tun_accept)) }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(s.cancel) } }
+    )
 }
 
 private fun themeLabel(t: DesignTheme, s: Strings) = when (t) {
