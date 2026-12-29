@@ -238,8 +238,9 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * What the big button is doing before the service takes over. Also lights up when
      * a tile or Always-on started the pick, not only the button.
      */
-    val connectPhase = combine(_connectPhase, repo.autoPicking, repo.pickPhase) { own, picking, phase ->
+    val connectPhase = combine(_connectPhase, repo.autoPicking, repo.pickPhase, repo.checkingExit) { own, picking, phase, checking ->
         when {
+            checking -> ConnectPhase.RECHECKING
             picking && phase != null -> ConnectPhase.of(phase)
             own != ConnectPhase.IDLE -> own
             picking -> ConnectPhase.PREPARING

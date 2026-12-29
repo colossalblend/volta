@@ -20,6 +20,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoltaVpnServiceProbeTest {
+    @Test fun missingNetworkCallbackCannotLeaveTheFirstConnectionPendingForever() {
+        assertFalse(initialExitExpired(14_999, true, true, false))
+        assertTrue(initialExitExpired(15_000, true, true, false))
+        assertFalse(initialExitExpired(15_000, false, true, false))
+        assertFalse(initialExitExpired(15_000, true, false, false))
+        assertFalse(initialExitExpired(15_000, true, true, true))
+    }
+
+    @Test fun aProbeThatNeverCallsBackIsBoundedAndCanBeRetried() = runBlocking {
+        var calls = 0
+        val result = verifyTunnel(2, 0, { true }, timeoutMs = 100) {
+            if (++calls == 1) kotlinx.coroutines.awaitCancellation()
+            true
+        }
+        assertEquals(true, result)
+        assertEquals(2, calls)
+    }
     @Test
     fun onlyAConfirmedCurrentExitPublishesConnected() {
         assertEquals(VpnConnectionState.CONNECTING, exitState(verified = false, current = true))

@@ -193,6 +193,7 @@ class VoltaRepository(private val context: Context) {
 
     /** The node the tunnel is actually running on (changes only once a switch is done). */
     val liveServerId: StateFlow<Long> = VoltaVpnService.serverId
+    val checkingExit = VoltaVpnService.checkingExit
     val vpnError = VoltaVpnService.error
     val traffic = VoltaVpnService.traffic
     val connectedSince = VoltaVpnService.connectedSince
