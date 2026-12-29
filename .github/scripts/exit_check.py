@@ -8,12 +8,10 @@ from pathlib import Path
 from threading import Thread
 from zipfile import ZipFile
 
-from verify import aar, configs, core, geo, resources, temp, verify
+from verify import aar, configs, core, download, geo, resources, temp
 
 archive = temp / 'linux-core.zip'
-subprocess.run(['curl', '-fsSL', '--retry', '3', '-o', archive,
-                'https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip'], check=True)
-verify(archive, 'e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214')
+download('LINUX_ZIP', archive)
 resources.mkdir(exist_ok=True)
 with ZipFile(archive) as z:
     core.write_bytes(z.read('xray'))
