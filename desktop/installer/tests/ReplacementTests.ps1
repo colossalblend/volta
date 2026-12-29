@@ -7,7 +7,13 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 try {
     $live = [IO.Directory]::CreateDirectory((Join-Path $root 'live')).FullName
     $stage = [IO.Directory]::CreateDirectory((Join-Path $root 'stage')).FullName
-    $files = New-Object 'System.Collections.Generic.List[string]'
+    $files = [System.Collections.Generic.List[string]]::new()
+    # Reflection needs CLR strings, not PSObject wrappers returned by Join-Path.
+    function Invoke-Replacement([string]$folder) {
+        $backup = [IO.Path]::Combine($root, $folder)
+        $replace.Invoke($null, [object[]]@($live.PSObject.BaseObject, $stage.PSObject.BaseObject,
+            $backup.PSObject.BaseObject, $files.PSObject.BaseObject))
+    }
     foreach ($name in 'Volta.exe','app.dll') {
         $files.Add($name)
         [IO.File]::WriteAllText((Join-Path $live $name), 'old')
@@ -19,7 +25,7 @@ try {
     $lock = [IO.File]::OpenRead((Join-Path $live 'app.dll'))
     try {
         $failed = $false
-        try { $replace.Invoke($null, @($live,$stage,(Join-Path $root 'backup'),$files)) }
+        try { Invoke-Replacement 'backup' }
         catch { if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }; $failed = $true }
         if (!$failed) { throw 'Locked replacement unexpectedly succeeded' }
     } finally { $lock.Dispose() }
@@ -29,7 +35,7 @@ try {
     # Lose a staged file after validation: undo both the first new file and all original moves.
     [IO.File]::Delete((Join-Path $stage 'install.manifest'))
     $failed = $false
-    try { $replace.Invoke($null, @($live,$stage,(Join-Path $root 'backup3'),$files)) }
+    try { Invoke-Replacement 'backup3' }
     catch { if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }; $failed = $true }
     if (!$failed) { throw 'Incomplete replacement unexpectedly succeeded' }
     foreach ($name in $files) {
@@ -39,11 +45,11 @@ try {
     $files.Add('notes.txt')
     [IO.File]::WriteAllText((Join-Path $stage 'notes.txt'), 'collision')
     $failed = $false
-    try { $replace.Invoke($null, @($live,$stage,(Join-Path $root 'backup4'),$files)) }
+    try { Invoke-Replacement 'backup4' }
     catch { if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }; $failed = $true }
     if (!$failed) { throw 'Foreign file collision accepted' }
     [void]$files.Remove('notes.txt')
-    $replace.Invoke($null, @($live,$stage,(Join-Path $root 'backup2'),$files))
+    Invoke-Replacement 'backup2'
     foreach ($name in $files) {
         if ([IO.File]::ReadAllText((Join-Path $live $name)) -ne 'new') { throw 'Replacement failed' }
     }
