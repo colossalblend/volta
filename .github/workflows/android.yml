@@ -5,7 +5,6 @@ on:
     branches: [main]
     # A v… tag (v1.2.0) makes a published release: what installed apps update to.
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
     inputs:
       shots:
@@ -14,15 +13,17 @@ on:
         default: false
 
 concurrency:
-  group: apk-${{ github.event.pull_request.number || github.ref }}${{ inputs.shots && '-shots' || '' }}
+  group: apk-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    if: ${{ !inputs.shots }}
+    if: github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -334,7 +335,7 @@ jobs:
       - name: Publish to GitHub Releases
         id: release
         continue-on-error: true
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -483,11 +484,13 @@ jobs:
   # one shows (ui/shots/LocalizedScreensTest): run by hand with "shots" ticked, to see
   # that no Russian is left when another language is chosen. Pictures as an artifact.
   shots:
-    if: ${{ inputs.shots }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.shots
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v5
         with:

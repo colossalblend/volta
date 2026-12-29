@@ -6,13 +6,6 @@ name: Store listing pictures
 # is right, to commit into store/play/. See store/play/README.md.
 
 on:
-  workflow_dispatch:
-    inputs:
-      commit:
-        description: 'Commit the finished pictures into store/play/ on this store/… branch'
-        type: boolean
-        default: false
-  # Also on a push to a store/… branch that changes the pictures' sources.
   push:
     branches: ['store/**']
     paths:
@@ -25,11 +18,12 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  # Only for the opt-in commit of the pictures back to a store/… branch.
+  # Upload the pictures to the store branch's pre-release.
   contents: write
 
 jobs:
   pictures:
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/heads/store/')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

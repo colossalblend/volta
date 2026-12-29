@@ -1,0 +1,97 @@
+name: Volta verification
+
+on:
+  push:
+    branches: [work/volta-network]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Android SDK 37
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" 'platform-tools' 'build-tools;36.0.0'
+          "$sdkmanager" 'platforms;android-37' || "$sdkmanager" 'platforms;android-37.0'
+      - name: Android GithubDebug unit tests
+        run: |
+          sha256sum app/libs/libv2ray.aar
+          ./gradlew --no-build-cache --no-configuration-cache --stacktrace \
+            '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testGithubDebugUnitTest
+      - &junit_summary
+        name: Count JUnit results
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          directory = {
+              'android': 'app/build/test-results/testGithubDebugUnitTest',
+              'desktop': 'desktop/build/test-results/test',
+          }[os.environ['GITHUB_JOB']]
+          counts = dict(tests=0, skipped=0, failures=0, errors=0)
+          for report in Path(directory).glob('TEST-*.xml'):
+              suite = ElementTree.parse(report).getroot()
+              for key in counts:
+                  counts[key] += int(suite.get(key, '0'))
+          print(' '.join(f'{key}={value}' for key, value in counts.items()))
+          if counts['tests'] <= counts['skipped']:
+              raise SystemExit('No JUnit tests executed')
+
+  desktop:
+    if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Windows desktop unit tests
+        working-directory: desktop
+        run: .\gradlew.bat --no-build-cache --no-configuration-cache --stacktrace test
+      - *junit_summary
+
+  helpers:
+    if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: helper/voltaproxy/go.mod
+          cache: false
+      - name: Voltaproxy tests
+        working-directory: helper/voltaproxy
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -v -count=1 -mod=readonly ./... | awk '
+            { print }
+            /^--- PASS:/ { passed++ }
+            /^--- SKIP:/ { skipped++ }
+            /^--- FAIL:/ { failed++ }
+            END {
+              printf "tests=%d skipped=%d failures=%d\n", passed + skipped + failed, skipped, failed
+              if (!passed && !failed) { print "No Go tests executed"; exit 1 }
+            }'
