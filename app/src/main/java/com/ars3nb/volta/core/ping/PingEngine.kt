@@ -280,13 +280,11 @@ class PingEngine(
     }
 
     /**
-     * The few best-known nodes at once, [contenders] best first (see [RaceJudge]): each
-     * with its cheapest honest check (a handshake; a real round trip for UDP nodes; the
-     * carriers for OpenFlux). Ends as soon as the verdict can't change, at most after
-     * [deadlineMs]; a dead node in the list costs nothing but its own slot.
+     * Compare the shortlist using the same measurement mode as the server list.
      */
     suspend fun raceRanked(
         contenders: List<ServerEntity>,
+        type: PingType,
         deadlineMs: Long = RANKED_RACE_DEADLINE_MS,
         graceMs: Long = RACE_GRACE_MS
     ): RaceOutcome {
@@ -299,11 +297,7 @@ class PingEngine(
         contenders.forEachIndexed { rank, server ->
             race.launch {
                 val result = runCatching {
-                    when {
-                        judgedByCarriers(server) -> openFluxDelay(server, deadlineMs)
-                        speaksUdp(server) -> realDelay(server, deadlineMs)
-                        else -> tcpPing(server.address, server.port)
-                    }
+                    pingServer(server, type)
                 }.getOrNull()
                 val ok = result != null && result.success && result.latencyMs >= 0
                 events.trySend(Triple(rank, ok, result?.latencyMs ?: -1))

@@ -1,6 +1,17 @@
 package com.ars3nb.volta.core.ping
 
 import com.ars3nb.volta.data.model.PingResult
+import com.ars3nb.volta.data.model.ServerEntity
+
+/** Both screens show the latest measurement. The moving average is only for ranking. */
+internal fun ServerEntity.displayPing(live: LiveCheck? = null): Long {
+    val fresh = live?.takeIf { it.shownOver(lastPingAt) }
+    return when {
+        fresh == null -> latencyMs
+        fresh.pending -> -2L
+        else -> fresh.latencyMs
+    }
+}
 
 /** One server's result in a running sweep, as the list shows it. */
 data class LiveCheck(

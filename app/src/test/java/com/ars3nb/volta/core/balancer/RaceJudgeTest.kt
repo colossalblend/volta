@@ -9,23 +9,24 @@ import org.junit.Test
 class RaceJudgeTest {
 
     @Test
-    fun theFavouriteAnsweringFirstEndsTheRaceAtOnce() {
+    fun previousServerDoesNotWinBeforeOtherMeasurementsArrive() {
         val judge = RaceJudge(size = 4, graceMs = 250)
-        judge.record(rank = 0, ok = true, latencyMs = 60, at = 60)
-        // Nobody ranked above it: no reason to wait.
-        assertTrue(judge.decided(now = 60))
-        assertEquals(0, judge.leader())
-        assertEquals(60L, judge.latencyOf(0))
+        judge.record(rank = 0, ok = true, latencyMs = 378, at = 378)
+        assertFalse(judge.decided(now = 378))
+        judge.record(rank = 2, ok = true, latencyMs = 47, at = 390)
+        assertEquals(2, judge.leader())
+        assertEquals(47L, judge.latencyOf(2))
+        assertTrue(judge.decided(now = 628))
     }
 
     @Test
-    fun aBetterRankedNodeWithinTheGraceStillWins() {
+    fun slowerRememberedNodeCannotOverrideFasterMeasurement() {
         val judge = RaceJudge(size = 3, graceMs = 250)
         judge.record(rank = 2, ok = true, latencyMs = 40, at = 40)
         assertFalse(judge.decided(now = 40))
         judge.record(rank = 0, ok = true, latencyMs = 180, at = 180)
-        assertTrue(judge.decided(now = 180))
-        assertEquals(0, judge.leader())
+        assertFalse(judge.decided(now = 180))
+        assertEquals(2, judge.leader())
     }
 
     @Test

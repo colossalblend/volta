@@ -312,7 +312,7 @@ class AutoBalancerTest {
     @Test
     fun theRaceStartsWithTheRememberedNodeThenTheBestRecentOnes() {
         val now = 100 * 60 * 60_000L
-        val recentFast = server(1, ewma = 40).copy(latencyMs = 40, lastPingAt = now - 60_000)
+        val recentFast = server(1, ewma = 381).copy(latencyMs = 47, lastPingAt = now - 60_000)
         val recentSlow = server(2, ewma = 90).copy(latencyMs = 90, lastPingAt = now - 60_000)
         val staleFastest = server(3, ewma = 20).copy(latencyMs = 20, lastPingAt = now - AutoBalancer.RECENT_MS - 1)
         val holder = server(4, ewma = 150).copy(latencyMs = 150, lastPingAt = now - 60_000)

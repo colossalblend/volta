@@ -78,6 +78,10 @@ import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.NetworkRegime
 import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.core.ping.LiveCheck
+import com.ars3nb.volta.core.ping.displayPing
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.ars3nb.volta.data.model.SubscriptionEntity
 import com.ars3nb.volta.data.model.SwitchTarget
 import com.ars3nb.volta.data.model.TrafficStats
@@ -137,6 +141,13 @@ fun HomeScreen(
     onOpenRouting: () -> Unit
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val selectedId = state.selectedServer?.id
+    val cell = remember(vm, selectedId) {
+        vm.sweep.map { board -> selectedId?.let { board.cell(it) } }.distinctUntilChanged()
+    }
+    val livePing by androidx.compose.runtime.key(selectedId) {
+        cell.collectAsStateWithLifecycle(initialValue = selectedId?.let { vm.sweep.value.cell(it) })
+    }
     val mode by vm.connectMode.collectAsStateWithLifecycle()
     val phase by vm.connectPhase.collectAsStateWithLifecycle()
     val speed by vm.speedHistory.collectAsStateWithLifecycle()
@@ -156,6 +167,7 @@ fun HomeScreen(
 
     HomeContent(
         state = state,
+        livePing = livePing,
         mode = mode,
         phase = phase,
         speed = speed,
@@ -228,6 +240,7 @@ fun HomeContent(
     /** The subscription the auto modes pick from; 0: all of them. */
     autoSubscription: Long = 0,
     onAutoSubscription: (Long) -> Unit = {},
+    livePing: LiveCheck? = null,
     /** The Gemini line for the server in use (GeminiHomeLine); null leaves it out. */
     gemini: (@Composable () -> Unit)? = null
 ) {
@@ -363,6 +376,7 @@ fun HomeContent(
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ServerCapsule(
                                 server = selected,
+                                livePing = livePing,
                                 subscription = selected?.subscriptionId?.let { subscriptionOf[it] },
                                 manual = mode == ConnectMode.MANUAL,
                                 onClick = onOpenServers,
@@ -553,6 +567,7 @@ private fun TopBar(regime: NetworkRegime, ip: String?, country: String?, onAdd: 
 @Composable
 private fun ServerCapsule(
     server: ServerEntity?,
+    livePing: LiveCheck?,
     subscription: SubscriptionEntity?,
     manual: Boolean,
     onClick: () -> Unit,
@@ -588,7 +603,7 @@ private fun ServerCapsule(
             ) { shown ->
                 ServerIdentity(shown, subscription, manual)
             }
-            val ms = server?.let { it.ewmaMs.takeIf { v -> v >= 0 } ?: it.latencyMs } ?: -1
+            val ms = server?.displayPing(livePing) ?: -1L
             // While the tunnel moves, a small ring stands where the figure will be.
             AnimatedContent(
                 targetState = if (switching) -2L else ms,

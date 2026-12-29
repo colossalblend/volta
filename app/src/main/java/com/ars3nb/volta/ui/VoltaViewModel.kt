@@ -276,11 +276,12 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val uiState: StateFlow<VoltaUiState> = combine(
-        connection, library, settings, local
-    ) { conn, lib, prefs, loc ->
+        connection, library, settings, local, repo.liveServerId
+    ) { conn, lib, prefs, loc, liveId ->
+        val shownId = if (conn.vpnState == VpnConnectionState.CONNECTED && liveId > 0) liveId else conn.selectedServer?.id
         VoltaUiState(
             vpnState = conn.vpnState,
-            selectedServer = conn.selectedServer,
+            selectedServer = lib.second.firstOrNull { it.id == shownId } ?: conn.selectedServer?.takeIf { it.id == shownId },
             traffic = conn.traffic,
             connectedSince = conn.connectedSince,
             subscriptions = lib.first,

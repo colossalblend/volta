@@ -5,7 +5,7 @@ name: iOS IPA
 # it installs; see ios/README.md for what works with which signature.
 on:
   push:
-    branches: ['**']
+    branches: [main]
     # A v… tag (v1.2.0) adds the iOS build to that release. Path filters are not
     # applied to tag pushes, so every tag gets one.
     tags: ['v*']

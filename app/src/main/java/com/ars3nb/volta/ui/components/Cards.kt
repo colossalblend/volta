@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.rotate
 import com.ars3nb.volta.core.openflux.OpenFluxLink
 import com.ars3nb.volta.core.parser.AmneziaConfigs
 import com.ars3nb.volta.core.ping.LiveCheck
+import com.ars3nb.volta.core.ping.displayPing
 import com.ars3nb.volta.core.ping.SweepBoard
 import com.ars3nb.volta.core.server.Countries
 import com.ars3nb.volta.data.model.ProtocolType
@@ -122,11 +123,7 @@ fun ServerRow(
     // The last measurement, the same figure the auto pick compares; during a sweep the
     // fresh answer, until the stored one catches up with it.
     val fresh = live?.takeIf { it.shownOver(server.lastPingAt) }
-    val shown = when {
-        fresh == null -> server.latencyMs.takeIf { it >= 0 } ?: server.ewmaMs
-        fresh.pending -> PENDING_FIGURE
-        else -> fresh.latencyMs
-    }
+    val shown = server.displayPing(fresh)
     // A figure from long ago is faint: the network it was measured on may be gone.
     val stale = fresh == null && now > 0 && SweepBoard.isStale(server.lastPingAt, now)
     val shape = if (inGroup) RoundedCornerShape(14.dp) else CardShape

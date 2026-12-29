@@ -87,7 +87,7 @@ class AutoBalancer(
             val known = pool
                 .filter { it.id != first?.id && it.protocol != ProtocolType.OPENFLUX }
                 .filter { it.isHealthy && it.latencyMs > 0 }
-                .sortedWith(compareBy<ServerEntity> { now - it.lastPingAt > recentMs }.thenBy { it.score })
+                .sortedWith(compareBy<ServerEntity> { now - it.lastPingAt > recentMs }.thenBy { it.latencyMs })
             return (listOfNotNull(first) + known).take(size)
         }
 
@@ -351,14 +351,18 @@ class AutoBalancer(
             val contenders = raceContenders(pool, holder, System.currentTimeMillis())
             if (contenders.isNotEmpty()) {
                 onPhase(Phase.MEASURING)
-                val race = pingEngine.raceRanked(contenders)
+                val race = pingEngine.raceRanked(contenders, pingType)
                 race.winner?.let { pick ->
                     val why = if (pick.id == holder?.id) {
                         text(R.string.servers_pick_why_remembered, pick.remark, race.latencyMs)
                     } else {
                         text(R.string.servers_pick_why_race, pick.remark, race.asked, race.latencyMs)
                     }
-                    return quickDecision(scope, regime, pick, current, probes, why)
+                    val ms = race.latencyMs
+                    val average = if (pick.protocol == ProtocolType.OPENFLUX) pick.ewmaMs else blendEwma(pick.ewmaMs, ms)
+                    return quickDecision(scope, regime, pick, current, probes, why).copy(
+                        ranked = listOf(Ranked(pick, ms, average, ok = true))
+                    )
                 }
             }
             onPhase(Phase.MEASURING)

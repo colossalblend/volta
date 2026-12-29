@@ -98,6 +98,8 @@ import com.ars3nb.volta.core.share.SharePayload
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.data.model.VpnConnectionState
+import com.ars3nb.volta.core.ping.displayPing
 import com.ars3nb.volta.data.model.ServerPool
 import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.ServerSort
@@ -179,7 +181,7 @@ fun ServersScreen(
 
     val visible = remember(
         state.servers, pool, query, sort, favoritesOnly, supported, subscriptionFilter, hideBalancers,
-        countryNames
+        countryNames, countryOf, subsById
     ) {
         state.servers
             .filter { pool.matches(it.role) }
@@ -219,7 +221,9 @@ fun ServersScreen(
                 }.thenBy(collator) { countryNames[it.first.code] ?: it.first.code }
             )
     }
-    val currentCountry = state.selectedServer?.let { countryOf[it.id]?.code }
+    val selected = state.selectedServer
+    val selectedVisible = selected != null && visible.any { it.id == selected.id }
+    val currentCountry = selected?.takeIf { selectedVisible }?.let { countryOf[it.id]?.code }
     val open = openCountries ?: setOfNotNull(currentCountry)
     // How old the stored figures are is judged against the time the list last changed.
     val now = remember(state.servers) { System.currentTimeMillis() }
@@ -406,6 +410,17 @@ fun ServersScreen(
                 }
             }
 
+            if (selected != null && !selectedVisible && state.vpnState == VpnConnectionState.CONNECTED) {
+                item(key = "active-outside-filter-${selected.id}") {
+                    LiveServerRow(
+                        sweep = vm.sweep, server = selected, selected = true,
+                        subscriptionName = subsById[selected.subscriptionId]?.let { shownSubscriptionName(it) }.orEmpty(),
+                        supported = supported[selected.id] != false,
+                        onClick = { sheetServer = selected }, onLongClick = { sheetServer = selected },
+                        now = now, modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
             if (visible.isEmpty()) {
                 item {
                     EmptyState(
@@ -433,7 +448,7 @@ fun ServersScreen(
                         count = servers.size,
                         bestMs = servers.map(::measuredMs).filter { it >= 0 }.minOrNull() ?: -1,
                         expanded = expanded,
-                        current = country.code == currentCountry,
+                        current = servers.any { it.id == selected?.id },
                         onToggle = {
                             val next = if (country.code in open) open - country.code else open + country.code
                             vm.updateServersView { it.copy(openCountries = next) }
@@ -674,9 +689,7 @@ internal fun withoutMeasurements(server: ServerEntity): ServerEntity = server.co
     isSelected = false
 )
 
-/** The last measurement, falling back to the smoothed one; -1 when never measured. */
-private fun measuredMs(server: ServerEntity): Long =
-    server.latencyMs.takeIf { it >= 0 } ?: server.ewmaMs
+private fun measuredMs(server: ServerEntity): Long = server.displayPing()
 
 private fun matchesQuery(
     server: ServerEntity,

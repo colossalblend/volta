@@ -4,10 +4,7 @@ package com.ars3nb.volta.core.balancer
  * Referee of the connect-time race between a few ranked contenders (rank 0 is the one
  * the record likes best: the node that worked here last, then the fastest measured).
  *
- * The first answer does not win outright: a better-ranked contender that answers within
- * [graceMs] of it still takes the race, since a handshake a few dozen ms slower says
- * nothing against a node with a good record. Once every better-ranked contender has
- * answered or failed, there is nothing left to wait for. No answer at all: no winner.
+ * Compare successful samples within [graceMs] of the first reply. Rank breaks ties.
  *
  * Fed with events and asked for a verdict; it never reads a clock, so it can be tested.
  */
@@ -22,15 +19,14 @@ class RaceJudge(private val size: Int, private val graceMs: Long) {
     fun record(rank: Int, ok: Boolean, latencyMs: Long, at: Long) {
         if (rank !in 0 until size || resolved[rank]) return
         resolved[rank] = true
-        if (ok) {
+        if (ok && latencyMs >= 0) {
             answered[rank] = true
             latency[rank] = latencyMs
             if (firstAnswerAt < 0) firstAnswerAt = at
         }
     }
 
-    /** The best-ranked contender that answered so far, or null. */
-    fun leader(): Int? = (0 until size).firstOrNull { answered[it] }
+    fun leader(): Int? = (0 until size).filter { answered[it] }.minByOrNull { latency[it] }
 
     fun latencyOf(rank: Int): Long = latency.getOrElse(rank) { -1 }
 
@@ -39,10 +35,7 @@ class RaceJudge(private val size: Int, private val graceMs: Long) {
     /** Whether the race is decided at [now]: no point in waiting any longer. */
     fun decided(now: Long): Boolean {
         if (resolved.all { it }) return true
-        val lead = leader() ?: return false
-        // Everyone ranked above the leader is out: it cannot be beaten any more.
-        if ((0 until lead).all { resolved[it] }) return true
-        return now - firstAnswerAt >= graceMs
+        return firstAnswerAt >= 0 && now - firstAnswerAt >= graceMs
     }
 
     /** How long to wait for the next event at [now] before deciding anyway; null: no limit. */
