@@ -16,9 +16,8 @@ import com.ars3nb.volta.data.model.ServerRole
  *
  * Precedence for one server: JSON group, then prefix, then `server-type`. A server none
  * of them marks falls back to the name check ([ServerClassifier.autoRole]; an OpenFlux
- * server riding only documents and other Russian services goes to LTE) — except that a
- * group the provider marked explicitly is treated as complete, so the name check never
- * adds more servers to it.
+ * server riding only documents and other Russian services goes to LTE). An explicit
+ * LTE group is complete; a balancer name is always checked, even in a mixed list.
  *
  * All of it works the same for every protocol, OpenFlux included: an `openflux://` link
  * takes a `#[L] name` after it like any share link, a JSON group may list OpenFlux links
@@ -42,28 +41,26 @@ object ServerMarkup {
      * bracket style providers tend to use. Only at the start: a tag in the middle of a
      * name is somebody's decoration, not markup.
      */
-    private val prefix = Regex(
-        "^\\s*[\\[(【{]\\s*(l|lte|h|home|wifi|wi-fi|a|auto|bal|balancer)\\s*[\\])】}]\\s*[-|·:•]?\\s*",
-        RegexOption.IGNORE_CASE
-    )
+    private val prefix = Regex("""^[\s\p{Z}]*(?:\[([^]]+)]|\(([^)]+)\)|【([^】]+)】|\{([^}]+)})[\s\p{Z}]*[\p{Pd}|·:•]?[\s\p{Z}]*""")
+    private val keyWord = Regex("""[\p{L}\p{N}\s\p{Z}\p{Pd}_]+""")
 
     fun prefixRole(remark: String): Prefixed? {
         val match = prefix.find(remark) ?: return null
-        val role = roleForWord(match.groupValues[1]) ?: return null
+        val role = groupForKey(match.groupValues.drop(1).first { it.isNotEmpty() }) ?: return null
         val rest = remark.substring(match.range.last + 1).trim()
         return Prefixed(role, rest.ifBlank { remark.trim() })
     }
 
     /** Group of a JSON key or a `server-type` word; null when it names no group. */
     fun groupForKey(key: String): ServerRole? =
-        roleForWord(key.lowercase().filter { it.isLetterOrDigit() })
+        if (keyWord.matches(key)) roleForWord(key.lowercase().filter { it.isLetterOrDigit() }) else null
 
-    private fun roleForWord(raw: String): ServerRole? = when (raw.lowercase().replace("-", "")) {
+    private fun roleForWord(raw: String): ServerRole? = when (raw) {
         "h", "home", "wifi", "wlan", "normal", "regular", "homes" -> ServerRole.NORMAL
         "l", "lte", "mobile", "cellular", "bypass", "whitelist", "4g", "5g", "ltes" -> ServerRole.BYPASS_WHITELIST
         "a", "auto", "autos", "bal", "balancer", "balancers", "autobalancer", "autobalancers",
-        "autobalance", "loadbalance", "loadbalancer", "loadbalancers" -> ServerRole.AUTO
-        else -> null
+        "autobalance", "loadbalance", "loadbalancer", "loadbalancers", "urltest", "fallback" -> ServerRole.AUTO
+        else -> ServerClassifier.localizedGroup(raw)
     }
 
     /**
@@ -75,32 +72,25 @@ object ServerMarkup {
     fun parseServerTypes(raw: String?): TypeMap {
         if (raw.isNullOrBlank()) return TypeMap.EMPTY
         val roles = linkedMapOf<Int, ServerRole>()
-        val explicit = linkedSetOf<ServerRole>()
-        val groups = Regex("([\\p{L}\\d-]+)\\s*[:=]\\s*([\\d,+\\s\\-]*)").findAll(raw)
+        val groups = Regex("""([\p{L}\d_\p{Pd}]+)\s*[:=]\s*([\d,+\s\p{Pd}]*)""").findAll(raw)
         for (g in groups) {
             val role = groupForKey(g.groupValues[1]) ?: continue
             val positions = parsePositions(g.groupValues[2])
-            if (positions.isEmpty()) continue
-            explicit += role
             // First mention wins: "lte:1;home:1" keeps server 1 in LTE.
             positions.forEach { roles.putIfAbsent(it, role) }
         }
-        return TypeMap(roles, explicit)
+        return TypeMap(roles, roles.values.toSet())
     }
 
     private fun parsePositions(text: String): List<Int> {
-        val out = mutableListOf<Int>()
-        text.split(',', '+', ' ', '\t').map { it.trim() }.filter { it.isNotEmpty() }.forEach { token ->
-            val range = Regex("^(\\d{1,4})\\s*-\\s*(\\d{1,4})$").find(token)
-            if (range != null) {
-                val a = range.groupValues[1].toInt()
-                val b = range.groupValues[2].toInt()
-                if (a in 1..b && b <= MAX_POSITION) out += (a..b)
-            } else {
-                token.toIntOrNull()?.takeIf { it in 1..MAX_POSITION }?.let { out += it }
-            }
+        val out = linkedSetOf<Int>()
+        val compact = text.replace(Regex("""\s*\p{Pd}\s*"""), "-")
+        for (token in compact.split(Regex("""[,+\s]+"""))) {
+            val a = token.substringBefore('-').toIntOrNull() ?: continue
+            val b = token.substringAfter('-').toIntOrNull() ?: continue
+            if (a in 1..b && b <= MAX_POSITION) out += (a..b)
         }
-        return out.distinct()
+        return out.toList()
     }
 
     /** The canonical form kept in the database: `lte:1,2;home:3;auto:9`. */

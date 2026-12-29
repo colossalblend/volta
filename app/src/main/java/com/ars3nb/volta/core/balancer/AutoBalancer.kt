@@ -5,6 +5,7 @@ import com.ars3nb.volta.R
 import com.ars3nb.volta.core.locale.UiText
 import com.ars3nb.volta.core.ping.NetworkProbe
 import com.ars3nb.volta.core.ping.PingEngine
+import com.ars3nb.volta.core.server.ServerClassifier
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.NetworkRegime
@@ -69,6 +70,9 @@ class AutoBalancer(
         /** A measurement younger than this counts as recent for the connect-time race. */
         const val RECENT_MS = 12 * 60 * 60_000L
 
+        private val historyOrder = compareBy<ServerEntity> { it.score }.thenBy { it.id }
+        private val rankOrder = compareBy<Ranked> { !it.confirmed }.thenBy { it.score }.thenBy { it.server.id }
+
         /**
          * Who races at connect time, best first: the node that worked last time in this
          * group (unless it keeps failing), then the healthy measured ones by their record,
@@ -83,11 +87,14 @@ class AutoBalancer(
             size: Int = RACE_SIZE,
             recentMs: Long = RECENT_MS
         ): List<ServerEntity> {
-            val first = holder?.takeIf { h -> h.failStreak < INSTANT_MAX_FAILS && pool.any { it.id == h.id } }
-            val known = pool
+            val eligible = poolFor(pool, BalancerScope.ALL)
+            val first = eligible.firstOrNull { it.id == holder?.id && it.failStreak < INSTANT_MAX_FAILS }
+            val known = eligible
                 .filter { it.id != first?.id && it.protocol != ProtocolType.OPENFLUX }
                 .filter { it.isHealthy && it.latencyMs > 0 }
-                .sortedWith(compareBy<ServerEntity> { now - it.lastPingAt > recentMs }.thenBy { it.score })
+                .sortedWith(compareBy<ServerEntity> {
+                    it.lastPingAt <= 0 || it.lastPingAt > now || now - it.lastPingAt > recentMs
+                }.then(historyOrder))
             return (listOfNotNull(first) + known).take(size)
         }
 
@@ -115,6 +122,28 @@ class AutoBalancer(
             return q.medianMs + q.jitterMs / 4 +
                 (q.loss * LOSS_PENALTY_MS).toLong() +
                 failStreak.coerceIn(0, 3) * FAIL_STREAK_PENALTY_MS
+        }
+
+        private fun PingResult.throughExit() = type == PingType.REAL_DELAY && !estimate
+
+        internal fun rank(server: ServerEntity, results: List<PingResult>): Ranked {
+            // Never mix a carrier/host handshake into the exit's median or mask its losses.
+            val exit = results.filter { it.throughExit() }
+            val samples = exit.ifEmpty { results }
+            val quality = quality(samples.map { if (it.success) it.latencyMs else -1L })
+            val figure = effectiveMs(quality, server.failStreak)
+            val ok = figure >= 0
+            val confirmed = ok && exit.isNotEmpty()
+            return Ranked(
+                server = server,
+                latencyMs = quality.medianMs,
+                ewmaMs = if (confirmed) blendEwma(server.ewmaMs, figure) else server.ewmaMs,
+                ok = ok,
+                jitterMs = quality.jitterMs,
+                samples = samples.size,
+                figureMs = figure,
+                confirmed = confirmed
+            )
         }
 
         /** Which group a run serves, to know whose remembered node to favour. */
@@ -151,10 +180,12 @@ class AutoBalancer(
          * is started (or swapped) by the tunnel like the core is.
          */
         fun poolFor(servers: List<ServerEntity>, scope: BalancerScope): List<ServerEntity> =
-            when (scope) {
-                BalancerScope.ALL -> servers.filter { it.role != ServerRole.AUTO }
-                BalancerScope.NORMAL -> servers.filter { it.role == ServerRole.NORMAL }
-                BalancerScope.BYPASS -> servers.filter { it.role == ServerRole.BYPASS_WHITELIST }
+            servers.filter { server ->
+                ServerClassifier.isAutoCandidate(server) && when (scope) {
+                    BalancerScope.ALL -> true
+                    BalancerScope.NORMAL -> server.role == ServerRole.NORMAL
+                    BalancerScope.BYPASS -> server.role == ServerRole.BYPASS_WHITELIST
+                }
             }
 
         /**
@@ -165,9 +196,9 @@ class AutoBalancer(
          * starting its helper costs seconds the race is meant to save.
          */
         fun raceTiers(pool: List<ServerEntity>): List<List<ServerEntity>> =
-            pool.partition { it.protocol != ProtocolType.OPENFLUX }
+            poolFor(pool, BalancerScope.ALL).partition { it.protocol != ProtocolType.OPENFLUX }
                 .toList()
-                .map { tier -> tier.sortedBy { it.score } }
+                .map { tier -> tier.sortedWith(historyOrder) }
                 .filter { it.isNotEmpty() }
 
         fun filterByRegime(
@@ -175,12 +206,15 @@ class AutoBalancer(
             regime: NetworkRegime
         ): List<ServerEntity> {
             val all = poolFor(servers, BalancerScope.ALL)
-            return when (regime) {
-                NetworkRegime.OPEN -> poolFor(servers, BalancerScope.NORMAL).ifEmpty { all }
-                NetworkRegime.WHITELIST_ONLY -> poolFor(servers, BalancerScope.BYPASS).ifEmpty { all }
-                NetworkRegime.BLOCKED, NetworkRegime.UNKNOWN -> all
-            }
+            return groupForRegime(all, regime)
         }
+
+        private fun groupForRegime(eligible: List<ServerEntity>, regime: NetworkRegime): List<ServerEntity> =
+            when (regime) {
+                NetworkRegime.OPEN -> eligible.filter { it.role == ServerRole.NORMAL }.ifEmpty { eligible }
+                NetworkRegime.WHITELIST_ONLY -> eligible.filter { it.role == ServerRole.BYPASS_WHITELIST }.ifEmpty { eligible }
+                NetworkRegime.BLOCKED, NetworkRegime.UNKNOWN -> eligible
+            }
 
         /**
          * The node a run settles on, from this run's [ranked] figures. The node to beat
@@ -188,29 +222,28 @@ class AutoBalancer(
          * the best that answered; when nothing answered, the holder is kept rather than
          * a jump made to a dead node.
          *
-         * A [guessed] node (an OpenFlux node never used: its carrier answered, its exit
-         * was never timed) does not push out a holder that works: moving onto it costs a
-         * helper start for a figure nobody measured. It is picked when the holder fails,
-         * or when there is none.
+         * [confirmedId] is a live exit verified by the caller for this attempt. A failed
+         * probe or a missing sample cannot by itself invalidate that proof. Without it,
+         * only this run's round trips can outrank handshakes and [guessed] carrier times.
          */
         fun select(
             ranked: List<Ranked>,
             holder: ServerEntity?,
             pool: List<ServerEntity>,
-            guessed: Set<Long> = emptySet()
+            guessed: Set<Long> = emptySet(),
+            confirmedId: Long? = null
         ): ServerEntity? {
-            val best = ranked.firstOrNull { it.ok }
-                ?: return holder ?: pool.minByOrNull { it.score }
-            val holderRank = holder?.let { h -> ranked.firstOrNull { it.server.id == h.id } }
-            if (holderRank == null || !holderRank.ok) return best.server
-            val challenger = ranked.firstOrNull {
-                it.ok && (it.server.id == holderRank.server.id || it.server.id !in guessed)
-            } ?: return holderRank.server
-            return when {
-                challenger.server.id == holderRank.server.id -> holderRank.server
-                beats(challenger, holderRank) -> challenger.server
-                else -> holderRank.server
-            }
+            val eligible = poolFor(pool, BalancerScope.ALL).associateBy { it.id }
+            val live = confirmedId?.let { eligible[it] }
+            val current = live ?: holder?.let { eligible[it.id] }
+            val answers = ranked.filter { it.ok && eligible[it.server.id] == it.server }
+            val incumbent = answers.firstOrNull { it.server.id == current?.id }
+            if (live != null && incumbent?.confirmed != true) return live
+            val best = answers.asSequence()
+                .filter { incumbent == null || it == incumbent || it.server.id !in guessed }
+                .minWithOrNull(rankOrder)
+                ?: return current ?: eligible.values.minWithOrNull(historyOrder)
+            return if (incumbent == null || beats(best, incumbent)) best.server else incumbent.server
         }
 
         /**
@@ -221,8 +254,9 @@ class AutoBalancer(
         fun beats(challenger: Ranked, holder: Ranked): Boolean {
             val c = challenger.figureMs
             val h = holder.figureMs
-            if (c < 0) return false
-            if (h < 0) return true
+            if (!challenger.ok || c < 0) return false
+            if (!holder.ok || h < 0) return true
+            if (challenger.confirmed != holder.confirmed) return challenger.confirmed
             return (h - c) >= SWITCH_MARGIN_MS && c <= h * SWITCH_MARGIN_RATIO
         }
     }
@@ -240,7 +274,9 @@ class AutoBalancer(
         val jitterMs: Long = 0,
         val samples: Int = 1,
         /** This run's figure ([effectiveMs]); the choice is made on it, not on history. */
-        val figureMs: Long = latencyMs
+        val figureMs: Long = latencyMs,
+        /** A successful application round trip via this candidate in this run, never an old EWMA. */
+        val confirmed: Boolean = false
     ) {
         val score: Long
             get() = when {
@@ -263,7 +299,9 @@ class AutoBalancer(
         /** True when nothing could be measured, so the caller should retry later. */
         val retryLater: Boolean = false,
         /** Picked the fast way at connect time; a full comparison should follow. */
-        val quick: Boolean = false
+        val quick: Boolean = false,
+        /** Original probe including its acquisition time, also when supplied from the cache. */
+        val network: NetworkProbe.Outcome? = null
     ) {
         val measured: Boolean get() = ranked.isNotEmpty()
     }
@@ -283,61 +321,42 @@ class AutoBalancer(
          * Quick mode may take the remembered node unmeasured. Off when the caller wants
          * numbers first, e.g. the background check after the group changed.
          */
-        instant: Boolean = true
+        instant: Boolean = true,
+        /** Only a fresh application exchange on this path and attempt, never the remembered id. */
+        confirmedId: Long? = null
     ): Decision {
-        val dialable = servers.filter { ConfigBuilder.canDial(it) }
+        val eligible = poolFor(servers, scope)
+        if (eligible.isEmpty()) {
+            val reason = if (servers.isEmpty()) R.string.servers_balancer_no_servers else R.string.servers_balancer_group_empty
+            return empty(scope, NetworkRegime.UNKNOWN, current, text(reason))
+        }
+        val dialable = eligible.filter { ConfigBuilder.canDial(it) }
         if (dialable.isEmpty()) {
-            return empty(
-                scope,
-                NetworkRegime.UNKNOWN,
-                current,
-                text(
-                    if (servers.isEmpty()) R.string.servers_balancer_no_servers
-                    else R.string.servers_balancer_none_dialable
-                )
-            )
+            return empty(scope, NetworkRegime.UNKNOWN, current, text(R.string.servers_balancer_none_dialable))
         }
 
-        var regime = NetworkRegime.UNKNOWN
-        var probes = emptyList<SiteProbeResult>()
-        val pool: List<ServerEntity>
-
-        if (scope == BalancerScope.ALL) {
-            val outcome = knownNetwork ?: run {
-                onPhase(Phase.PROBING_NETWORK)
-                if (quick) networkProbe.runFast() else networkProbe.run()
-            }
-            regime = outcome.regime
-            probes = outcome.probes
-            if (!outcome.hasAnyNetwork) {
-                // Measuring nodes over a dead link would mark every one of them failed.
-                return Decision(
-                    scope = scope,
-                    regime = NetworkRegime.BLOCKED,
-                    selected = current,
-                    previous = current,
-                    switched = false,
-                    ranked = emptyList(),
-                    probes = probes,
-                    reason = text(R.string.servers_balancer_offline),
-                    retryLater = true
-                )
-            }
-            pool = filterByRegime(dialable, regime)
-        } else {
-            pool = poolFor(dialable, scope)
-        }
-        if (pool.isEmpty()) {
-            // Not the current node: it belongs to another group (or is a provider
-            // balancer), and connecting there would ignore the group the user chose.
-            return empty(scope, regime, null, text(R.string.servers_balancer_group_empty))
+        val network = knownNetwork ?: if (scope == BalancerScope.ALL) {
+            onPhase(Phase.PROBING_NETWORK)
+            if (quick) networkProbe.runFast() else networkProbe.run()
+        } else null
+        val regime = network?.regime ?: NetworkRegime.UNKNOWN
+        val probes = network?.probes.orEmpty()
+        if (network != null && !network.hasAnyNetwork) {
+            // Pausing is not permission to dial a previous selection or mark nodes failed.
+            return empty(scope, regime, current, text(R.string.servers_balancer_offline))
+                .copy(probes = probes, retryLater = true, network = network)
         }
 
-        // The node to beat: the one in use if it belongs here, otherwise the one that
-        // last carried traffic in this group (Wi-Fi → LTE → back to Wi-Fi resumes on
-        // the Home node that worked, instead of a fresh lottery).
+        val live = dialable.firstOrNull { it.id == confirmedId }
+        if (quick && live != null) {
+            val why = if (live.id == current?.id) R.string.servers_balancer_kept else R.string.servers_balancer_picked
+            return quickDecision(scope, regime, live, current, network, text(why, live.remark))
+        }
+        // A regime is a preference in Home+LTE. Keep a working, in-scope exit in the comparison.
+        val preferred = if (scope == BalancerScope.ALL) groupForRegime(dialable, regime) else dialable
+        val pool = if (live != null && live !in preferred) preferred + live else preferred
         val group = groupOf(scope, regime)
-        val holder = current?.takeIf { c -> pool.any { it.id == c.id } }
+        val holder = live ?: pool.firstOrNull { it.id == current?.id }
             ?: remembered[group]?.let { id -> pool.firstOrNull { it.id == id } }
 
         // Connect-time fast path: no full measuring before the tunnel is up. The node that
@@ -358,7 +377,7 @@ class AutoBalancer(
                     } else {
                         text(R.string.servers_pick_why_race, pick.remark, race.asked, race.latencyMs)
                     }
-                    return quickDecision(scope, regime, pick, current, probes, why)
+                    return quickDecision(scope, regime, pick, current, network, why)
                 }
             }
             onPhase(Phase.MEASURING)
@@ -370,7 +389,7 @@ class AutoBalancer(
                 } else {
                     text(R.string.servers_balancer_connecting, pick.remark)
                 }
-                return quickDecision(scope, regime, pick, current, probes, why)
+                return quickDecision(scope, regime, pick, current, network, why)
             }
         }
 
@@ -380,60 +399,28 @@ class AutoBalancer(
         } else {
             pingEngine.pingServers(pool, pingType, realDelayTimeoutMs = PingEngine.SWEEP_TIMEOUT_MS).toMap()
         }
-        // The quick sweep only judges some nodes; the rest keep their stored health.
-        val judged = if (quick) pool.filter { it.id in first } else pool
-        val samples = judged.associate { server ->
-            val r = first[server.id]
-            server.id to mutableListOf(if (r?.success == true && r.latencyMs >= 0) r.latencyMs else -1L)
-        }
-        // Judged from outside rather than timed through (an OpenFlux node whose helper
-        // isn't running): good for this run's choice, not for the node's long average.
-        val estimated = first.filterValues { it.estimate }.keys.toMutableSet()
+        // Unobserved candidates retain their stored health, even if a sweep ended early.
+        val judged = pool.filter { it.id in first }
+        val samples = first.mapValues { mutableListOf(it.value) }
 
         // Stage two: the few fastest (and the holder) are measured again, so one lucky
         // sample cannot win and a jittery or lossy node loses to a steady one.
-        val alive = judged.filter { samples.getValue(it.id).first() > 0 }
-            .sortedBy { samples.getValue(it.id).first() }
+        val alive = judged.filter { first.getValue(it.id).let { r -> r.success && r.latencyMs > 0 } }
+            .sortedWith(compareBy<ServerEntity> { !first.getValue(it.id).throughExit() }
+                .thenBy { first.getValue(it.id).latencyMs }.thenBy { it.id })
         val finalists = alive.take(FINALISTS).let { top ->
             if (holder != null && holder in alive && top.none { it.id == holder.id }) top + holder else top
         }
         if (!quick && finalists.size >= 2) {
             onPhase(Phase.REFINING)
             pingEngine.resample(finalists, pingType, REFINE_ROUNDS).forEach { (id, results) ->
-                samples[id]?.addAll(
-                    results.map { if (it.success && it.latencyMs >= 0) it.latencyMs else -1L }
-                )
-                if (results.any { it.estimate }) estimated += id
+                samples[id]?.addAll(results)
             }
         }
 
-        val ranked = judged
-            .map { server ->
-                val list = samples.getValue(server.id)
-                val q = quality(list)
-                val figure = effectiveMs(q, server.failStreak)
-                val ok = figure >= 0
-                Ranked(
-                    server = server,
-                    latencyMs = if (ok) q.medianMs else -1,
-                    ewmaMs = if (ok && server.id !in estimated) {
-                        blendEwma(server.ewmaMs, figure)
-                    } else {
-                        server.ewmaMs
-                    },
-                    ok = ok,
-                    jitterMs = q.jitterMs,
-                    samples = list.size,
-                    figureMs = figure
-                )
-            }
-            .sortedBy { it.score }
-
-        val best = ranked.firstOrNull { it.ok }
-        // Estimates with nothing real behind them: OpenFlux nodes never used, known only
-        // by their carrier's handshake.
-        val guessed = judged.filter { it.id in estimated && it.ewmaMs <= 0 }.map { it.id }.toSet()
-        val selected = select(ranked, holder, pool, guessed)
+        val ranked = judged.map { rank(it, samples.getValue(it.id)) }.sortedWith(rankOrder)
+        val guessed = samples.filterValues { results -> results.all { it.estimate } }.keys
+        val selected = select(ranked, holder, pool, guessed, live?.id)
         val switched = selected != null && selected.id != current?.id
 
         return Decision(
@@ -445,8 +432,9 @@ class AutoBalancer(
             ranked = ranked,
             probes = probes,
             reason = describe(scope, regime, ranked, selected, switched, current),
-            retryLater = best == null,
-            quick = quick
+            retryLater = live == null && ranked.none { it.ok },
+            quick = quick,
+            network = network
         )
     }
 
@@ -455,7 +443,7 @@ class AutoBalancer(
         regime: NetworkRegime,
         pick: ServerEntity,
         current: ServerEntity?,
-        probes: List<SiteProbeResult>,
+        network: NetworkProbe.Outcome?,
         why: UiText
     ) = Decision(
         scope = scope,
@@ -464,9 +452,10 @@ class AutoBalancer(
         previous = current,
         switched = pick.id != current?.id,
         ranked = emptyList(),
-        probes = probes,
+        probes = network?.probes.orEmpty(),
         reason = why,
-        quick = true
+        quick = true,
+        network = network
     )
 
     private fun empty(
@@ -477,7 +466,7 @@ class AutoBalancer(
     ) = Decision(
         scope = scope,
         regime = regime,
-        selected = current,
+        selected = null,
         previous = current,
         switched = false,
         ranked = emptyList(),

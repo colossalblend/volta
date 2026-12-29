@@ -2,8 +2,10 @@ package com.ars3nb.volta.core.parser
 
 import com.ars3nb.volta.core.openflux.OpenFluxLink
 import com.ars3nb.volta.core.routing.HappRoutingParser
+import com.ars3nb.volta.core.server.ServerMarkup
 import com.ars3nb.volta.data.model.ProtocolType
 import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.SubscriptionImportResult
 import com.google.gson.Gson
 import com.google.gson.JsonArray
@@ -46,6 +48,7 @@ object ConfigParser {
     /** `hysteria://` is matched exactly so `hysteria2://` never trips it. Compiled once. */
     private val UNSUPPORTED_PATTERNS: Map<Regex, String> =
         UNSUPPORTED_SCHEMES.mapKeys { (scheme, _) -> Regex("(?i)(?<![a-z0-9])$scheme://") }
+    private val shareScheme = Regex("(?i)(?<![a-z0-9])(?:$SUPPORTED_SCHEMES|${UNSUPPORTED_SCHEMES.keys.joinToString("|")})://")
     private val WHITESPACE = Regex("\\s")
     private val BASE64_BODY = Regex("^[A-Za-z0-9+/=_-]+$")
     private val BASE64_STRICT = Regex("^[A-Za-z0-9+/]+={0,2}$")
@@ -129,12 +132,12 @@ object ConfigParser {
         // 2) Если payload — сплошной base64 (как у многих панелей) — расшифровываем
         if (looksLikeBase64Payload(content)) {
             decodeBase64(content)?.let { decoded ->
-                content = decoded.trim()
-                // метаданные могли быть внутри base64
-                content.lineSequence().forEach { line ->
-                    val t = line.trim()
-                    if (t.startsWith("#") || t.startsWith("//")) applyMeta(t)
-                }
+                content = decoded.trim().removePrefix("\uFEFF").lineSequence().filterNot { line ->
+                    val t = line.trimStart()
+                    val metadata = t.startsWith("#") || t.startsWith("//")
+                    if (metadata) applyMeta(t.trimEnd())
+                    metadata
+                }.joinToString("\n").trim()
             }
         } else if (!content.contains("://") && !content.startsWith("{") && content.isNotBlank()) {
             // запасной путь: пробуем base64 даже если формат неочевиден
@@ -202,14 +205,7 @@ object ConfigParser {
         }
 
         // 4) Список ссылок (в т.ч. несколько в одной строке)
-        val servers = extractShareLinks(content).flatMap { link ->
-            // An AmneziaVPN key can hold several protocols of one server.
-            if (link.startsWith("vpn://", ignoreCase = true)) {
-                AmneziaConfigs.parseAmneziaKey(link, subscriptionId)
-            } else {
-                listOfNotNull(parseShareLink(link, subscriptionId))
-            }
-        }
+        val servers = linksIn(content, subscriptionId)
 
         return SubscriptionImportResult(
             servers = servers,
@@ -232,14 +228,16 @@ object ConfigParser {
      * A link runs until the next scheme, a line break or an HTML delimiter — stopping at
      * the first space would truncate the very common unencoded "#Название сервера".
      */
-    fun extractShareLinks(content: String): List<String> {
-        val starts = Regex("(?i)(?:$SUPPORTED_SCHEMES)://")
-            .findAll(content)
+    fun extractShareLinks(content: String): List<String> = positionedLinks(content).values.toList()
+
+    /** Positions count skipped/duplicate links too: server-type refers to the source. */
+    private fun positionedLinks(content: String): Map<Int, String> {
+        val starts = shareScheme.findAll(content)
+            .filterNot { content.startsWith("volta://openflux://", it.range.first, ignoreCase = true) }
             .map { it.range.first }
             .toList()
-        if (starts.isEmpty()) return emptyList()
-
-        val found = LinkedHashSet<String>()
+        val found = linkedMapOf<Int, String>()
+        val seen = hashSetOf<String>()
         starts.forEachIndexed { index, start ->
             val hardEnd = starts.getOrNull(index + 1) ?: content.length
             var end = start
@@ -247,11 +245,12 @@ object ConfigParser {
             var raw = content.substring(start, end)
             // Spaces are only legal inside the remark, i.e. after '#'.
             if (!raw.contains('#')) raw = raw.substringBefore(' ')
-            raw.trim().trimEnd(',', ';', ')', ']', '}', '.')
-                .takeIf { it.length > 8 }
-                ?.let { found += it }
+            raw = raw.trim()
+            if (raw.substringBefore("://").lowercase() in UNSUPPORTED_SCHEMES) return@forEachIndexed
+            if ('#' !in raw) raw = raw.trimEnd(',', ';', ')', ']', '}', '.')
+            if (raw.length > 8 && seen.add(raw)) found[index] = raw
         }
-        return found.toList()
+        return found
     }
 
     /**
@@ -724,9 +723,11 @@ object ConfigParser {
     private fun parseXrayJson(json: String, subscriptionId: Long?): SubscriptionImportResult {
         val root = JsonParser.parseString(json).asJsonObject
         val servers = mutableListOf<ServerEntity>()
-        val routingJson = root.getAsJsonObject("routing")?.toString().orEmpty()
+        val routing = root.get("routing")?.takeIf { it.isJsonObject }?.asJsonObject
+        val routingJson = routing?.toString().orEmpty()
+        val providerPool = routing?.get("balancers")?.let { it.isJsonArray && it.asJsonArray.size() > 0 } == true
 
-        val outbounds = root.getAsJsonArray("outbounds") ?: JsonArray()
+        val outbounds = root.get("outbounds")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
         outbounds.forEach { el ->
             // A single malformed outbound must not cost the user every other server.
             runCatching { parseOutbound(el, subscriptionId) }.getOrNull()?.let { servers += it }
@@ -745,12 +746,22 @@ object ConfigParser {
         // "proxy". Without this every server of a JSON subscription was called "proxy",
         // and the name check (Home/LTE/balancer) had nothing to go on.
         val remarks = root.str("remarks").trim()
-        val named = if (remarks.isBlank()) servers else servers.map { s ->
+        // A provider pool is one manual choice. Keep its selectors and all outbounds
+        // together. A single proxy likewise needs its original routing at dial time.
+        val entries = when {
+            providerPool && servers.isNotEmpty() -> listOf(servers.first().copy(
+                rawJson = json, role = ServerRole.AUTO, roleFromProvider = true,
+                remark = remarks.ifBlank { servers.first().remark }
+            ))
+            servers.size == 1 && outbounds.size() > 0 -> listOf(servers.single().copy(rawJson = json))
+            else -> servers
+        }
+        val named = if (remarks.isBlank()) entries else entries.map { s ->
             val generic = s.remark.isBlank() || s.remark.startsWith("proxy", ignoreCase = true) ||
                 s.remark.contains("://")
             when {
                 !generic -> s
-                servers.size == 1 -> s.copy(remark = remarks)
+                entries.size == 1 -> s.copy(remark = remarks)
                 else -> s.copy(remark = "$remarks · ${s.remark}")
             }
         }
@@ -788,7 +799,10 @@ object ConfigParser {
             .firstNotNullOfOrNull { key -> root.get(key)?.takeIf { it.isJsonObject }?.asJsonObject }
             ?: root
         val groups = holder.entrySet().mapNotNull { (key, value) ->
-            val role = com.ars3nb.volta.core.server.ServerMarkup.groupForKey(key) ?: return@mapNotNull null
+            val role = ServerMarkup.groupForKey(key)
+            if (role == null && (holder === root && key !in setOf("servers", "other", "ungrouped") || !value.isJsonArray)) {
+                return@mapNotNull null
+            }
             if (!value.isJsonArray && !(value.isJsonPrimitive && value.asJsonPrimitive.isString)) {
                 return@mapNotNull null
             }
@@ -797,12 +811,17 @@ object ConfigParser {
         if (groups.isEmpty()) return null
 
         val servers = mutableListOf<ServerEntity>()
+        var position = 0
         for ((role, value) in groups) {
             val items = if (value.isJsonArray) value.asJsonArray.toList() else listOf(value)
             for (item in items) {
-                runCatching { groupItem(item, subscriptionId) }.getOrNull().orEmpty().forEach { s ->
-                    servers += s.copy(role = role, roleFromProvider = true)
+                val rows = runCatching { groupItem(item, subscriptionId) }.getOrNull().orEmpty()
+                for (s in rows) {
+                    val row = s.copy(sortOrder = position + s.sortOrder)
+                    servers += if (role == null || s.role == ServerRole.AUTO) row
+                        else row.copy(role = role, roleFromProvider = true)
                 }
+                position += maxOf(1, rows.size, (rows.lastOrNull()?.sortOrder ?: 0) + 1)
             }
         }
         // A stray "mobile": "yes" in some other JSON is not a group list.
@@ -820,7 +839,7 @@ object ConfigParser {
             title = root.str("title").ifBlank { root.str("profile-title") }.ifBlank { root.str("name") },
             announce = root.str("announce"),
             supportUrl = root.str("support-url").ifBlank { root.str("supportUrl") },
-            skipped = servers.takeIf { it.isEmpty() }?.let { unsupportedProtocols(json) }.orEmpty()
+            skipped = unsupportedProtocols(json)
         )
     }
 
@@ -843,12 +862,13 @@ object ConfigParser {
     }
 
     private fun linksIn(text: String, subscriptionId: Long?): List<ServerEntity> =
-        extractShareLinks(text).flatMap { link ->
-            if (link.startsWith("vpn://", ignoreCase = true)) {
+        positionedLinks(text).flatMap { (position, link) ->
+            val rows = if (link.startsWith("vpn://", ignoreCase = true)) {
                 AmneziaConfigs.parseAmneziaKey(link, subscriptionId)
             } else {
                 listOfNotNull(parseShareLink(link, subscriptionId))
             }
+            rows.map { it.copy(sortOrder = position) }
         }
 
     private fun parseOutbound(
@@ -975,10 +995,11 @@ object ConfigParser {
             val arr = JsonParser.parseString(json).asJsonArray
             val servers = mutableListOf<ServerEntity>()
             var routingJson = ""
-            arr.forEach { el ->
-                if (!el.isJsonObject) return@forEach
-                val one = parseXrayJson(el.toString(), subscriptionId)
-                servers += one.servers
+            arr.forEachIndexed { index, el ->
+                if (!el.isJsonObject) return@forEachIndexed
+                val one = runCatching { parseXrayJson(el.toString(), subscriptionId) }.getOrNull()
+                    ?: return@forEachIndexed
+                servers += one.servers.map { it.copy(sortOrder = index) }
                 if (routingJson.isBlank()) routingJson = one.routingJson
             }
             if (servers.isEmpty()) null
@@ -998,8 +1019,8 @@ object ConfigParser {
             val element = JsonParser.parseString(json)
             if (!element.isJsonObject) return null
             val obj = element.asJsonObject
-            val outbound = obj.getAsJsonArray("outbounds")?.firstOrNull() ?: obj
-            parseOutbound(outbound, subscriptionId)
+            if (obj.has("outbounds")) parseXrayJson(json, subscriptionId).servers.firstOrNull()
+            else parseOutbound(obj, subscriptionId)
         }.getOrNull()
 
     // --------------------------------------------------------------- shared

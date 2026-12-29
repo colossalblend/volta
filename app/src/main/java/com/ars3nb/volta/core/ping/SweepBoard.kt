@@ -8,7 +8,7 @@ data class LiveCheck(
     val pending: Boolean,
     val latencyMs: Long = -1,
     val ok: Boolean = false,
-    /** A judgement from outside (an OpenFlux node), not a round trip through it. */
+    /** A direct endpoint or carrier measurement without a verified exchange through the node. */
     val estimate: Boolean = false,
     /** When it was measured; a newer figure in the database wins over it. */
     val at: Long = 0
@@ -25,7 +25,7 @@ data class LiveCheck(
                 pending = false,
                 latencyMs = if (ok) result.latencyMs else -1,
                 ok = ok,
-                estimate = result.estimate,
+                estimate = result.estimate || (ok && !PingEngine.confirmsExchange(result)),
                 at = result.timestamp
             )
         }

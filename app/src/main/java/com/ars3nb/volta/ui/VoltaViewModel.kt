@@ -528,8 +528,11 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun noInternetMessage(internet: InternetCheck.Status): UiText = UiText.of(
-        if (internet == InternetCheck.Status.AIRPLANE) R.string.network_connect_airplane
-        else R.string.network_connect_none
+        when (internet) {
+            InternetCheck.Status.AIRPLANE -> R.string.network_connect_airplane
+            InternetCheck.Status.CAPTIVE -> R.string.network_captive_text
+            else -> R.string.network_connect_none
+        }
     )
 
     /** A launcher shortcut: switch to [mode] and bring the tunnel up there. */

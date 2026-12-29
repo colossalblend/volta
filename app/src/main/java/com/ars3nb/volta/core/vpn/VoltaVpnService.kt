@@ -1,6 +1,7 @@
 package com.ars3nb.volta.core.vpn
 
 import com.ars3nb.volta.R
+import com.ars3nb.volta.VoltaApp
 import com.ars3nb.volta.core.helper.ProxyHelper
 import com.ars3nb.volta.core.locale.AppLanguage
 import com.ars3nb.volta.core.locale.UiText
@@ -550,6 +551,8 @@ class VoltaVpnService : VpnService() {
      * a new request, never dropped as a repeat of the old one.
      */
     private fun requestDisconnect() {
+        // The notification and quick settings tile bypass the screen's cancellation path.
+        (application as? VoltaApp)?.repository?.cancelPick()
         val seq = acceptRequest(null)
         abandonStart()
         _state.value = VpnConnectionState.DISCONNECTING

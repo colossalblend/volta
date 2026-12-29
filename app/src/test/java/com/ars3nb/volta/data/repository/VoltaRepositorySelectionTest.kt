@@ -1,0 +1,89 @@
+package com.ars3nb.volta.data.repository
+
+import android.app.Application
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ars3nb.volta.data.db.VoltaDatabase
+import com.ars3nb.volta.data.model.ConnectMode
+import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.data.model.ServerRole
+import com.ars3nb.volta.data.model.SubscriptionEntity
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], application = Application::class)
+class VoltaRepositorySelectionTest {
+    private val context: Application = RuntimeEnvironment.getApplication()
+    private val db = VoltaDatabase.get(context)
+    private val dao = db.serverDao()
+    private val repo = VoltaRepository(context)
+    private val home = ServerEntity(remark = "home", address = "192.0.2.1", port = 443, uuid = "id")
+    private val balancer = "vless://00000000-0000-4000-8000-000000000001@192.0.2.2:443#Auto"
+
+    @Test
+    fun deletingTheLastIndividualNodeDoesNotSelectAProviderBalancer(): Unit = runBlocking {
+        val id = dao.insert(home.copy(isSelected = true))
+        dao.insert(home.copy(remark = "Auto", role = ServerRole.AUTO, ewmaMs = 1))
+        repo.deleteServer(id)
+        assertNull(dao.getSelected())
+    }
+
+    @Test
+    fun deletingTheSelectedNodeCannotPromoteABalancerWithAnOverriddenRole(): Unit = runBlocking {
+        val id = dao.insert(home.copy(isSelected = true))
+        dao.insert(home.copy(remark = "Auto", role = ServerRole.NORMAL, roleManual = true, ewmaMs = 1))
+        val individual = dao.insert(home.copy(remark = "Other", ewmaMs = 200))
+        repo.deleteServer(id)
+        assertEquals(individual, dao.getSelected()?.id)
+    }
+
+    @Test
+    fun importedBalancerRemainsAvailableForExplicitManualSelection(): Unit = runBlocking {
+        val node = requireNotNull(repo.importShareLink(balancer))
+        assertEquals(ServerRole.AUTO, node.role)
+        assertNull(dao.getSelected())
+        repo.setConnectMode(ConnectMode.MANUAL)
+        repo.selectServer(node.id)
+        assertEquals(node.id, dao.getSelected()?.id)
+        assertEquals(node.rawLink, dao.getSelected()?.rawLink)
+    }
+
+    @Test
+    fun replacingSelectedSubscriptionWithOnlyAutoDoesNotUseTheFirstRow(): Unit = runBlocking {
+        val sub = db.subscriptionDao().insert(SubscriptionEntity(name = "one", url = "data:$balancer"))
+        dao.insert(home.copy(subscriptionId = sub, isSelected = true))
+        repo.refreshSubscription(sub)
+        assertEquals(ServerRole.AUTO, dao.getBySubscription(sub).single().role)
+        assertNull(dao.getSelected())
+    }
+
+    @Test
+    fun refreshPreservesAnExplicitManualChoiceWithTheSameIdentity(): Unit = runBlocking {
+        val sub = repo.addSubscription("one", "data:$balancer")
+        val id = dao.getBySubscription(sub).single().id
+        repo.setConnectMode(ConnectMode.MANUAL)
+        repo.selectServer(id)
+        repo.refreshSubscription(sub)
+        assertEquals(id, dao.getSelected()?.id)
+        assertEquals(ServerRole.AUTO, dao.getSelected()?.role)
+    }
+
+    @Test
+    fun deletedNodeCannotEscapeAnAutoOnlySubscription(): Unit = runBlocking {
+        val sub = db.subscriptionDao().insert(SubscriptionEntity(name = "one", url = "data:one"))
+        val other = db.subscriptionDao().insert(SubscriptionEntity(name = "two", url = "data:two"))
+        val id = dao.insert(home.copy(subscriptionId = sub, isSelected = true))
+        dao.insert(home.copy(subscriptionId = sub, role = ServerRole.AUTO))
+        dao.insert(home.copy(subscriptionId = other, ewmaMs = 1))
+        repo.setConnectMode(ConnectMode.AUTO_HOME_LTE)
+        repo.setAutoBySubscription(true)
+        repo.setAutoSubscription(sub)
+        repo.deleteServer(id)
+        assertNull(dao.getSelected())
+    }
+}

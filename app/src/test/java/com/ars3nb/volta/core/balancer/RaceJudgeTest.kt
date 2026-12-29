@@ -40,6 +40,41 @@ class RaceJudgeTest {
     }
 
     @Test
+    fun rememberedTcpCannotEndTheRaceWhileAnExitCanStillConfirm() {
+        val judge = RaceJudge(size = 3, graceMs = 250, confirmationRanks = setOf(1, 2))
+        judge.record(rank = 0, ok = true, latencyMs = 10, at = 10)
+        assertFalse(judge.decided(now = 10))
+        judge.record(rank = 2, ok = true, latencyMs = 80, at = 80, confirmed = true)
+        assertEquals(2, judge.leader())
+        assertFalse(judge.decided(now = 80))
+        judge.record(rank = 1, ok = true, latencyMs = 120, at = 120, confirmed = true)
+        assertEquals(1, judge.leader())
+        assertTrue(judge.decided(now = 120))
+    }
+
+    @Test
+    fun confirmationNeverExtendsTheGracePeriodOrRevivesFailure() {
+        val judge = RaceJudge(size = 3, graceMs = 250, confirmationRanks = setOf(1, 2))
+        judge.record(rank = 0, ok = true, latencyMs = 10, at = 10)
+        judge.record(rank = 1, ok = false, latencyMs = -1, at = 110, confirmed = true)
+        assertEquals(0, judge.leader())
+        assertEquals(1L, judge.waitLimit(now = 259))
+        assertTrue(judge.decided(now = 260))
+        judge.record(rank = 2, ok = true, latencyMs = 261, at = 261, confirmed = true)
+        assertEquals(0, judge.leader())
+    }
+
+    @Test
+    fun aQueuedLateAnswerCannotChangeTheWinnerAfterTheGracePeriod() {
+        val judge = RaceJudge(size = 2, graceMs = 250)
+        judge.record(rank = 1, ok = true, latencyMs = 40, at = 40)
+        judge.record(rank = 0, ok = true, latencyMs = 291, at = 291)
+        assertTrue(judge.decided(now = 291))
+        assertEquals(1, judge.leader())
+        assertEquals(1, judge.answers)
+    }
+
+    @Test
     fun failedFavouritesStopTheWaitEarly() {
         val judge = RaceJudge(size = 3, graceMs = 250)
         judge.record(rank = 2, ok = true, latencyMs = 30, at = 30)
