@@ -247,8 +247,7 @@ object LangRu : Strings {
     override val failoverTitle: String = "Менять сервер при обрыве"
     override val failoverHint: String = "Если сервер перестал отвечать, Volta перейдёт на другой."
     override val systemProxyTitle: String = "Системный прокси Windows"
-    override val systemProxyHint: String = "Браузеры и большинство программ пойдут через VPN. Выключите, если хотите " +
-        "направлять программы на прокси вручную."
+    override val systemProxyHint: String = "Действует только на программы, которые учитывают настройки прокси Windows. Выключите, чтобы настроить прокси в каждой программе отдельно."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Прокси Volta: HTTP 127.0.0.1:$http и SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "Запускать вместе с Windows"
@@ -299,7 +298,7 @@ object LangRu : Strings {
     override val trayConnect: String = "Подключить"
     override val trayDisconnect: String = "Отключить"
     override val trayExit: String = "Выход"
-    override val trayTooltipOn: (String) -> String = { "Volta — защищено: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — Подключено: $it" }
     override val trayTooltipOff: String = "Volta — выключено"
     override val byteUnits: List<String> = listOf("Б", "КБ", "МБ", "ГБ", "ТБ")
     override val perSecond: String = "/с"

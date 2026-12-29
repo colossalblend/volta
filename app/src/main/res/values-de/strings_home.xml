@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">Datei konnte nicht geöffnet werden</string>
     <string name="home_backup_restore_failed">Wiederherstellung aus der Datei fehlgeschlagen</string>
     <string name="home_phase_preparing">Verbindung wird vorbereitet…</string>
+    <string name="home_phase_rechecking">Zugriff wird geprüft…</string>
     <string name="home_phase_probing">Netz wird geprüft: Home oder LTE…</string>
     <string name="home_phase_measuring">Schnellster Server wird gesucht…</string>
     <string name="home_phase_refining">Beste Server werden verglichen…</string>

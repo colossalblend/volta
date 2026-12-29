@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.SettingsEthernet
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -49,6 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +70,7 @@ import com.ars3nb.volta.desktop.ui.components.subscriptionColor
 import com.ars3nb.volta.desktop.ui.theme.Motion
 import com.ars3nb.volta.desktop.ui.theme.rememberReducedMotion
 import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.NetworkRegime
@@ -83,14 +89,18 @@ import com.ars3nb.volta.desktop.ui.components.ManualModeStrip
 import com.ars3nb.volta.desktop.ui.components.ModeSelector
 import com.ars3nb.volta.desktop.ui.components.NetworkStatusCard
 import com.ars3nb.volta.desktop.ui.components.PowerButton
+import com.ars3nb.volta.desktop.ui.components.ProxyStatus
 import com.ars3nb.volta.desktop.ui.components.ScrollPage
 import com.ars3nb.volta.desktop.ui.components.SignalBars
 import com.ars3nb.volta.desktop.ui.components.SpeedGraph
 import com.ars3nb.volta.desktop.ui.components.VoltaCard
 import com.ars3nb.volta.desktop.ui.components.countryName
+import com.ars3nb.volta.desktop.ui.components.focusOutline
 import com.ars3nb.volta.desktop.ui.components.formatDuration
+import com.ars3nb.volta.desktop.ui.components.formatExpiry
 import com.ars3nb.volta.desktop.ui.components.groupColor
 import com.ars3nb.volta.desktop.ui.components.groupLabel
+import com.ars3nb.volta.desktop.ui.components.proxyStatus
 import com.ars3nb.volta.desktop.ui.components.trafficActivity
 import com.ars3nb.volta.desktop.ui.theme.TABULAR
 import com.ars3nb.volta.desktop.ui.theme.VoltaTheme
@@ -119,6 +129,11 @@ class HomeActions(
     val onAutoSubscription: (Long) -> Unit = {}
 )
 
+/** A pending selection or a refreshed subscription may not match the live connection. */
+internal fun VoltaUiState.homeServer(): ServerEntity? = if (isConnected) {
+    servers.firstOrNull { it.id == runtime.connectedServerId }
+} else selectedServer
+
 /**
  * The home screen, as on Android: the disc and what it needs first (the state in a word,
  * the server it goes through, the auto mode), then the speed, why this server, the
@@ -137,7 +152,10 @@ fun HomeScreen(
     val rt = state.runtime
     val mode = state.settings.connectMode
     val phase = rt.phase
-    val selected = state.selectedServer
+    val selected = remember(state.servers, state.isConnected, rt.connectedServerId) { state.homeServer() }
+    val lang = LocalLang.current
+    val name = remember(selected, lang) { selected?.let { ServerNames.display(it, lang.locale).title } }
+    val proxy = state.proxyStatus(s)
     val subscriptionOf = remember(state.subscriptions) { state.subscriptions.associateBy { it.id } }
     // «Авто по подписке»: offered with two subscriptions or more, in an auto mode.
     val limitShown = state.settings.autoBySubscription && state.subscriptions.size >= 2 && mode != ConnectMode.MANUAL
@@ -159,6 +177,12 @@ fun HomeScreen(
     // auto pick choosing again after a mode change all show as "switching".
     val moving = state.isConnected && (switching != null || working) ||
         (switching != null && state.vpnState == VpnConnectionState.CONNECTING)
+    val targetName = remember(switching, state.servers, lang) {
+        switching?.let { target ->
+            state.servers.firstOrNull { it.id == target.serverId }?.let { ServerNames.display(it, lang.locale).title }
+                ?: Countries.withoutLeadingFlag(target.name)
+        }
+    }
     val hasServers = state.servers.isNotEmpty()
     val traffic = remember(state.trafficDays, state.isConnected) {
         TrafficTally.summarize(state.trafficDays, java.time.LocalDate.now())
@@ -175,20 +199,23 @@ fun HomeScreen(
 
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val viewport = maxHeight
-        val discSize = min(min(min(maxWidth, ContentMaxWidth) * 0.92f, viewport * 0.47f), 360.dp)
+        val gutter = if (maxWidth < 560.dp) 12.dp else 24.dp
+        val available = min((maxWidth - gutter * 2).coerceAtLeast(0.dp), ContentMaxWidth)
+        val discSize = min(min(available, (viewport * 0.39f).coerceAtLeast(152.dp)), 320.dp)
 
-        ScrollPage(spacing = 12.dp, contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 24.dp, end = 24.dp, bottom = 32.dp)) {
+        ScrollPage(spacing = 12.dp, contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 32.dp)) {
             item(key = "hero") {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(min = viewport - PEEK),
+                    Modifier.fillMaxWidth().heightIn(min = (viewport - PEEK).coerceAtLeast(0.dp)),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val address = rt.ipInfo.takeUnless { moving || rt.internet.blocksConnect }
                         TopBar(
                             regime = state.networkRegime,
-                            ip = rt.ipInfo?.ip,
-                            country = rt.ipInfo?.let { info ->
+                            ip = address?.ip,
+                            country = address?.let { info ->
                                 if (info.countryCode.isNotBlank()) countryName(info.countryCode, LocalLang.current, s)
                                 else info.country
                             },
@@ -212,17 +239,17 @@ fun HomeScreen(
                             working = working && !moving,
                             enabled = hasServers || state.isConnected,
                             onClick = actions.onToggle,
+                            modifier = Modifier.focusOutline(CircleShape),
                             size = discSize,
                             activity = trafficActivity(rt.traffic),
                             switching = moving
                         )
-                        ConnectionHeadline(
+                        if (!state.isConnected || !rt.internet.blocksConnect) ConnectionHeadline(
                             state = state.vpnState,
                             phaseCaption = phase.caption(s),
-                            serverName = (state.servers.firstOrNull { it.id == rt.connectedServerId } ?: selected)
-                                ?.let { Countries.withoutLeadingFlag(it.remark) }.orEmpty(),
+                            serverName = name ?: if (state.isConnected) stringResource(R.string.home_err_server_not_found) else "",
                             idleCaption = if (hasServers) s.tapToConnect else s.addSubscriptionFirst,
-                            switchingTo = if (moving) switching?.let { Countries.withoutLeadingFlag(it.name) }.orEmpty() else null
+                            switchingTo = if (moving) targetName.orEmpty() else null
                         )
                         AnimatedVisibility(
                             // Up while it switches: the tunnel and its clock carry on.
@@ -256,12 +283,14 @@ fun HomeScreen(
                         }
                     }
 
-                    if (hasServers) {
+                    if (hasServers || state.isConnected) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (proxy != null) ProxyCard(proxy)
                             ServerCapsule(
                                 server = selected,
                                 subscription = selected?.subscriptionId?.let { subscriptionOf[it] },
                                 manual = mode == ConnectMode.MANUAL,
+                                missing = state.isConnected && selected == null,
                                 onClick = actions.onOpenServers,
                                 switching = moving
                             )
@@ -308,19 +337,10 @@ fun HomeScreen(
                 if (!traffic.isEmpty) {
                     item(key = "traffic") { TrafficCard(traffic) }
                 }
-                item(key = "proxy") {
-                    AnimatedVisibility(
-                        visible = state.isConnected && rt.ports != null,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
-                    ) {
-                        rt.ports?.let { ports -> ProxyCard(rt.proxyActive, ports.http, ports.socks) }
-                    }
-                }
                 item(key = "pick") {
                     val pick = rt.pick
                     AnimatedVisibility(
-                        visible = pick != null && mode != ConnectMode.MANUAL && !working,
+                        visible = pick != null && mode != ConnectMode.MANUAL && !working && !moving,
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically()
                     ) {
@@ -399,6 +419,7 @@ private fun ServerCapsule(
     server: ServerEntity?,
     subscription: SubscriptionEntity?,
     manual: Boolean,
+    missing: Boolean,
     onClick: () -> Unit,
     switching: Boolean = false
 ) {
@@ -406,7 +427,8 @@ private fun ServerCapsule(
     val scheme = MaterialTheme.colorScheme
     val s = LocalStrings.current
     val still = rememberReducedMotion()
-    Surface(onClick = onClick, shape = RoundedCornerShape(28.dp), color = scheme.surface, modifier = Modifier.fillMaxWidth()) {
+    val shape = RoundedCornerShape(28.dp)
+    Surface(onClick = onClick, shape = shape, color = scheme.surface, modifier = Modifier.fillMaxWidth().focusOutline(shape)) {
         Row(Modifier.padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             AnimatedContent(
                 targetState = server,
@@ -422,7 +444,7 @@ private fun ServerCapsule(
                 modifier = Modifier.weight(1f),
                 label = "server"
             ) { shown ->
-                ServerIdentity(shown, subscription, manual)
+                ServerIdentity(shown, subscription?.takeIf { it.id == shown?.subscriptionId }, manual, missing)
             }
             val ms = server?.let { it.ewmaMs.takeIf { v -> v >= 0 } ?: it.latencyMs } ?: -1
             // While the tunnel moves, a small ring stands where the figure will be.
@@ -457,35 +479,60 @@ private fun ServerCapsule(
 }
 
 @Composable
-private fun ServerIdentity(server: ServerEntity?, subscription: SubscriptionEntity?, manual: Boolean) {
+private fun ServerIdentity(server: ServerEntity?, subscription: SubscriptionEntity?, manual: Boolean, missing: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val lang = LocalLang.current
+    val display = remember(server, lang) { server?.let { ServerNames.display(it, lang.locale) } }
     Row(verticalAlignment = Alignment.CenterVertically) {
         CountryBadge(server?.let { Countries.of(it.remark).code } ?: Countries.UNKNOWN_CODE, size = 44.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                when {
-                    server != null -> Countries.withoutLeadingFlag(server.remark)
-                    manual -> s.serverNotChosen
-                    else -> s.fastestServer
-                },
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (server != null) {
+            if (server != null && display != null) {
+                // Reserve the suffix and purpose marks before ellipsizing a long name.
+                val suffix = display.number?.let { " №$it" }.orEmpty()
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        display.title.removeSuffix(suffix), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (suffix.isNotEmpty()) Text(suffix, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    if (display.ai) Text(
+                        stringResource(R.string.routing_app_set_ai), style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary, modifier = Modifier.padding(start = 6.dp)
+                    )
+                    if (display.gaming) Icon(
+                        Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming), tint = scheme.primary,
+                        modifier = Modifier.padding(start = 6.dp).size(18.dp)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val (label, home) = groupLabel(server.role, s)
                     Text(label, style = MaterialTheme.typography.labelMedium, color = groupColor(home))
-                    subscription?.name?.takeIf { it.isNotBlank() }?.let { name ->
-                        Spacer(Modifier.width(8.dp))
-                        Text(name, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(display.details, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+                subscription?.let { sub ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (sub.name.isNotBlank()) Text(
+                            sub.name, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (sub.expireAt > 0) Text(
+                            formatExpiry(sub.expireAt), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant
+                        )
                     }
                 }
             } else {
                 Text(
-                    if (manual) s.openListToChoose else s.willFindOnConnect,
+                    when {
+                        missing -> stringResource(R.string.home_err_server_not_found)
+                        manual -> s.serverNotChosen
+                        else -> s.fastestServer
+                    },
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    if (manual || missing) s.openListToChoose else s.willFindOnConnect,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -552,25 +599,25 @@ private fun FirstSubscription(onOpenImport: () -> Unit) {
 
 /** Windows only: where the traffic goes in, for apps that don't follow the system proxy. */
 @Composable
-private fun ProxyCard(systemProxy: Boolean, http: Int, socks: Int) {
-    val s = LocalStrings.current
-    val palette = VoltaTheme.palette
-    VoltaCard(contentPadding = 14) {
+private fun ProxyCard(proxy: ProxyStatus) {
+    val scheme = MaterialTheme.colorScheme
+    VoltaCard(contentPadding = 12, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 Icons.Rounded.SettingsEthernet,
                 null,
-                tint = if (systemProxy) palette.good else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (proxy.mismatch) VoltaTheme.palette.fair else scheme.primary,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (systemProxy) s.proxyOnTitle else s.proxyLocalTitle, style = MaterialTheme.typography.titleSmall)
+                Text(proxy.title, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    s.proxyPorts(http, socks),
+                    proxy.ports,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (proxy.mismatch) Text(stringResource(R.string.desktop_proxy_mismatch), style = MaterialTheme.typography.bodySmall)
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.ars3nb.volta.core.vpn
 
+import com.ars3nb.volta.data.model.VpnConnectionState
+
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -18,6 +20,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoltaVpnServiceProbeTest {
+    @Test
+    fun onlyAConfirmedCurrentExitPublishesConnected() {
+        assertEquals(VpnConnectionState.CONNECTING, exitState(verified = false, current = true))
+        assertEquals(VpnConnectionState.CONNECTED, exitState(verified = true, current = true))
+        assertNull(exitState(verified = true, current = false))
+        assertNull(exitState(verified = false, current = false))
+    }
+
+    @Test
+    fun sameIdCannotValidateAnOldSelectionAndDeletionVetoesSuccess() {
+        assertTrue(selectionMatches(7, 7, 3, 3))
+        assertFalse(selectionMatches(7, 7, 3, 5))
+        assertFalse(selectionMatches(7, null, 3, 3))
+        assertFalse(selectionMatches(7, 8, 3, 3))
+    }
+
     @Test
     fun checksCannotUseTheProfileSocksPortOrReuseAnotherCoresConnections() {
         val base = OkHttpClient()

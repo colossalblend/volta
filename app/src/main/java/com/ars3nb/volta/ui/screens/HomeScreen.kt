@@ -37,6 +37,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -57,16 +59,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ars3nb.volta.R
-import com.ars3nb.volta.core.balancer.AutoBalancer
+import com.ars3nb.volta.core.server.ServerNames
+import com.ars3nb.volta.core.server.ServerPresentation
 import com.ars3nb.volta.core.balancer.SubscriptionScope
 import com.ars3nb.volta.core.locale.UiText
 import com.ars3nb.volta.core.locale.asString
@@ -74,7 +81,7 @@ import com.ars3nb.volta.core.openflux.OpenFluxRunner
 import com.ars3nb.volta.core.stats.TrafficSummary
 import com.ars3nb.volta.core.update.UpdateState
 import com.ars3nb.volta.core.vpn.InternetCheck
-import com.ars3nb.volta.data.model.BalancerScope
+import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.NetworkRegime
 import com.ars3nb.volta.data.model.ServerEntity
@@ -88,6 +95,7 @@ import com.ars3nb.volta.ui.SpeedHistory
 import com.ars3nb.volta.ui.VoltaUiState
 import com.ars3nb.volta.ui.GeminiViewModel
 import com.ars3nb.volta.ui.VoltaViewModel
+import com.ars3nb.volta.ui.collectQuietState
 import com.ars3nb.volta.ui.components.AutoPickCard
 import com.ars3nb.volta.ui.components.CardShape
 import com.ars3nb.volta.ui.components.ConnectionHeadline
@@ -114,6 +122,7 @@ import com.ars3nb.volta.ui.components.groupLabel
 import com.ars3nb.volta.ui.components.offersInstall
 import com.ars3nb.volta.ui.components.rememberInternetStatus
 import com.ars3nb.volta.ui.components.trafficActivity
+import com.ars3nb.volta.ui.components.transportLabel
 import com.ars3nb.volta.ui.theme.Motion
 import com.ars3nb.volta.ui.theme.TABULAR
 import com.ars3nb.volta.ui.theme.VoltaTheme
@@ -136,10 +145,11 @@ fun HomeScreen(
     onOpenImport: () -> Unit,
     onOpenRouting: () -> Unit
 ) {
-    val state by vm.uiState.collectAsStateWithLifecycle()
+    val state by vm.collectQuietState()
+    val live = vm.uiState.collectAsStateWithLifecycle()
     val mode by vm.connectMode.collectAsStateWithLifecycle()
     val phase by vm.connectPhase.collectAsStateWithLifecycle()
-    val speed by vm.speedHistory.collectAsStateWithLifecycle()
+    val speed = vm.speedHistory.collectAsStateWithLifecycle()
     val pick by vm.pickSummary.collectAsStateWithLifecycle()
     val update by vm.updateState.collectAsStateWithLifecycle()
     val openFlux by vm.openFluxStatus.collectAsStateWithLifecycle()
@@ -158,7 +168,9 @@ fun HomeScreen(
         state = state,
         mode = mode,
         phase = phase,
-        speed = speed,
+        speed = remember(speed) { speed.value },
+        liveSpeed = { speed.value },
+        liveTraffic = { live.value.traffic },
         pick = pick,
         update = update,
         openFlux = openFlux,
@@ -229,30 +241,34 @@ fun HomeContent(
     autoSubscription: Long = 0,
     onAutoSubscription: (Long) -> Unit = {},
     /** The Gemini line for the server in use (GeminiHomeLine); null leaves it out. */
-    gemini: (@Composable () -> Unit)? = null
+    gemini: (@Composable () -> Unit)? = null,
+    liveSpeed: () -> SpeedHistory = { speed },
+    liveTraffic: () -> TrafficStats = { state.traffic }
 ) {
     val selected = state.selectedServer
+    val presentation = selected?.let { rememberHomeServer(it) }
+    val target = switching?.let { move ->
+        if (selected?.id == move.serverId) presentation else remember(move, state.servers) {
+            state.servers.firstOrNull { it.id == move.serverId }
+        }?.let { rememberHomeServer(it) }
+    }
     val subscriptionOf = remember(state.subscriptions) { state.subscriptions.associateBy { it.id } }
     // The choice is offered with two subscriptions or more, in an auto mode.
     val limitShown = autoBySubscription && state.subscriptions.size >= 2 && mode != ConnectMode.MANUAL
-    val limit = SubscriptionScope.effective(
-        chosen = autoSubscription,
-        enabled = autoBySubscription,
-        mode = mode,
-        simpleMode = false,
-        subscriptionIds = state.subscriptions.map { it.id }
-    )
-    // The counts on the mode selector are of the servers the auto pick may use.
-    val scoped = remember(state.servers, limit) { SubscriptionScope.pool(state.servers, limit, scope = null) }
-    val homeCount = remember(scoped) {
-        AutoBalancer.poolFor(scoped, BalancerScope.NORMAL).size
+    val limit = remember(autoSubscription, autoBySubscription, mode, subscriptionOf) {
+        SubscriptionScope.effective(
+            chosen = autoSubscription,
+            enabled = autoBySubscription,
+            mode = mode,
+            simpleMode = false,
+            subscriptionIds = subscriptionOf.keys
+        )
     }
-    val lteCount = remember(scoped) {
-        AutoBalancer.poolFor(scoped, BalancerScope.BYPASS).size
-    }
-    // Provider balancers are in no auto group, so they don't count here either.
-    val autoCount = remember(scoped) {
-        AutoBalancer.poolFor(scoped, BalancerScope.ALL).size
+    // SubscriptionScope already checks eligibility, including provider balancers.
+    val (homeCount, lteCount) = remember(state.servers, limit) {
+        val scoped = SubscriptionScope.pool(state.servers, limit, scope = null)
+        val home = scoped.count { it.role == ServerRole.NORMAL }
+        home to (scoped.size - home)
     }
     val working = phase != ConnectPhase.IDLE
     // A live tunnel never looks off while it moves: a pick by hand, the guard, or the
@@ -262,7 +278,7 @@ fun HomeContent(
     val hasServers = state.servers.isNotEmpty()
     // Must stay tappable while connected, otherwise a server that vanished under the
     // tunnel leaves no way to turn the VPN off.
-    val discEnabled = hasServers || state.isConnected
+    val discEnabled = hasServers || state.isConnected || working || state.vpnState == VpnConnectionState.CONNECTING
 
     // On a TV the remote starts on the disc, or on "add a subscription" while there is
     // nothing to connect to. The servers load a moment after the screen opens.
@@ -309,24 +325,25 @@ fun HomeContent(
                     ) {
                         PowerButton(
                             state = state.vpnState,
-                            working = working && !moving,
+                            working = working,
                             enabled = discEnabled,
                             onClick = onToggle,
                             size = discSize,
-                            activity = trafficActivity(state.traffic),
+                            activity = if (state.isConnected && !rememberReducedMotion()) trafficActivity(liveTraffic()) else 0f,
                             switching = moving,
                             modifier = if (discEnabled) Modifier.focusRequester(startFocus) else Modifier
                         )
                         ConnectionHeadline(
                             state = state.vpnState,
                             phaseCaption = if (phase.caption != 0) stringResource(phase.caption) else "",
-                            serverName = selected?.let { shownServerName(it.remark) }.orEmpty(),
+                            serverName = presentation?.let { shownServerName(it) }.orEmpty(),
                             idleCaption = if (hasServers) {
                                 stringResource(R.string.home_tap_disc)
                             } else {
                                 stringResource(R.string.home_add_subscription_first)
                             },
-                            switchingTo = if (moving) switching?.let { shownServerName(it.name) }.orEmpty() else null
+                            switchingTo = if (moving) target?.let { shownServerName(it) }
+                                ?: switching?.let { shownServerName(it.name) }.orEmpty() else null
                         )
                         AnimatedVisibility(
                             // Up while it switches: the tunnel and its clock carry on.
@@ -337,7 +354,7 @@ fun HomeContent(
                             UptimeMeter(
                                 connectedSince = state.connectedSince,
                                 fixedNow = now,
-                                traffic = state.traffic,
+                                traffic = liveTraffic(),
                                 modifier = Modifier.padding(top = 12.dp)
                             )
                         }
@@ -363,6 +380,7 @@ fun HomeContent(
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             ServerCapsule(
                                 server = selected,
+                                presentation = presentation,
                                 subscription = selected?.subscriptionId?.let { subscriptionOf[it] },
                                 manual = mode == ConnectMode.MANUAL,
                                 onClick = onOpenServers,
@@ -372,7 +390,7 @@ fun HomeContent(
                                 mode = mode,
                                 homeCount = homeCount,
                                 lteCount = lteCount,
-                                totalCount = autoCount,
+                                totalCount = homeCount + lteCount,
                                 onSelect = onSelectMode,
                                 onLteMissing = onLteMissing
                             )
@@ -412,7 +430,7 @@ fun HomeContent(
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically()
                     ) {
-                        SpeedGraph(speed, totals = state.traffic)
+                        SpeedGraph(liveSpeed(), totals = liveTraffic())
                     }
                 }
 
@@ -470,11 +488,14 @@ private val PEEK = 44.dp
 @Composable
 private fun UptimeMeter(connectedSince: Long, fixedNow: Long?, traffic: TrafficStats, modifier: Modifier) {
     var ticking by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    if (fixedNow == null) {
-        LaunchedEffect(Unit) {
-            while (true) {
-                ticking = System.currentTimeMillis()
-                delay(1000)
+    if (fixedNow == null && connectedSince > 0) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle, connectedSince) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    ticking = System.currentTimeMillis()
+                    delay(1000)
+                }
             }
         }
     }
@@ -549,10 +570,19 @@ private fun TopBar(regime: NetworkRegime, ip: String?, country: String?, onAdd: 
     }
 }
 
+@Composable
+internal fun rememberHomeServer(server: ServerEntity): ServerPresentation {
+    val locale = LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
+    return remember(server.remark, server.protocol, server.network, server.security, locale) {
+        ServerNames.display(server, locale)
+    }
+}
+
 /** The server the tunnel goes through. Tapping it opens the list. */
 @Composable
 private fun ServerCapsule(
     server: ServerEntity?,
+    presentation: ServerPresentation?,
     subscription: SubscriptionEntity?,
     manual: Boolean,
     onClick: () -> Unit,
@@ -573,8 +603,10 @@ private fun ServerCapsule(
         ) {
             // A new node rolls in from below, so an automatic switch is noticed.
             AnimatedContent(
-                targetState = server,
-                contentKey = { it?.id },
+                targetState = remember(server?.id, server?.remark, presentation, server?.role, subscription, manual) {
+                    CapsuleIdentity(server, presentation, subscription, manual)
+                },
+                contentKey = { it.server?.id },
                 transitionSpec = {
                     if (still) {
                         EnterTransition.None togetherWith ExitTransition.None
@@ -586,12 +618,13 @@ private fun ServerCapsule(
                 modifier = Modifier.weight(1f),
                 label = "server"
             ) { shown ->
-                ServerIdentity(shown, subscription, manual)
+                ServerIdentity(shown.server, shown.presentation, shown.subscription, shown.manual)
             }
             val ms = server?.let { it.ewmaMs.takeIf { v -> v >= 0 } ?: it.latencyMs } ?: -1
             // While the tunnel moves, a small ring stands where the figure will be.
             AnimatedContent(
                 targetState = if (switching) -2L else ms,
+                contentKey = { it.coerceAtMost(0L) },
                 transitionSpec = {
                     if (still) EnterTransition.None togetherWith ExitTransition.None
                     else fadeIn(Motion.settle()) togetherWith fadeOut(Motion.settle())
@@ -599,6 +632,7 @@ private fun ServerCapsule(
                 label = "capsuleFigure"
             ) { figure ->
                 when {
+                    figure == -2L && still -> Text("…", color = scheme.primary)
                     figure == -2L -> CircularProgressIndicator(
                         Modifier.padding(horizontal = 6.dp).size(18.dp),
                         strokeWidth = 2.dp,
@@ -624,8 +658,13 @@ private fun ServerCapsule(
     }
 }
 
+private data class CapsuleIdentity(
+    val server: ServerEntity?, val presentation: ServerPresentation?,
+    val subscription: SubscriptionEntity?, val manual: Boolean
+)
+
 @Composable
-private fun ServerIdentity(server: ServerEntity?, subscription: SubscriptionEntity?, manual: Boolean) {
+private fun ServerIdentity(server: ServerEntity?, presentation: ServerPresentation?, subscription: SubscriptionEntity?, manual: Boolean) {
     val scheme = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -635,21 +674,29 @@ private fun ServerIdentity(server: ServerEntity?, subscription: SubscriptionEnti
                 .background(scheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            Text(server?.let { flagOf(it.remark) } ?: "🌐", fontSize = 22.sp)
+            Text(remember(server?.remark) { server?.let { flagOf(it.remark) } ?: "🌐" }, fontSize = 22.sp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 when {
-                    server != null -> shownServerName(server.remark)
+                    presentation != null -> shownServerName(presentation)
                     manual -> stringResource(R.string.home_server_none)
                     else -> stringResource(R.string.home_server_fastest)
                 },
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.MiddleEllipsis
             )
-            if (server != null) {
+            if (server != null && presentation != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (presentation.ai) Icon(Icons.Rounded.SmartToy, stringResource(R.string.servers_filter_ai),
+                        Modifier.size(16.dp), tint = scheme.primary)
+                    if (presentation.gaming) Icon(Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming),
+                        Modifier.size(16.dp), tint = scheme.tertiary)
+                    Text(transportLabel(server, presentation), style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val (label, home) = groupLabel(server.role)
                     Text(

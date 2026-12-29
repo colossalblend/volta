@@ -15,6 +15,22 @@ class GeminiPageTest {
 
     private val home = "https://gemini.google.com/"
 
+    @Test
+    fun aFlagOnAnotherPageOrBehindAnInterstitialDoesNotProveAccess() {
+        val valid = page("\"45631641\":true")
+        for (url in listOf("https://gemini.google.com.invalid/", "https://gemini.google.com@other.invalid/", "http://gemini.google.com/")) {
+            assertEquals(url, GeminiStatus.BLOCKED_OR_ERROR, GeminiPage.evaluate(200, url, valid).status)
+        }
+        for (body in listOf("<html>\"45631641\":true</html>", "WIZ_global_data ,2,1,200,\"USA\"", "<html>new layout</html>")) {
+            assertEquals(GeminiStatus.BLOCKED_OR_ERROR, GeminiPage.evaluate(200, home, body).status)
+        }
+        assertEquals(GeminiReason.CAPTCHA, GeminiPage.evaluate(200, home, valid + "Our systems have detected unusual traffic").reason)
+        assertEquals(GeminiReason.CONSENT, GeminiPage.evaluate(200, home, valid + "Before you continue to Google").reason)
+        assertEquals(GeminiReason.SIGN_IN, GeminiPage.evaluate(200, home, valid + "<title>Sign in - Google Accounts</title>").reason)
+        assertEquals(GeminiReason.UNRECOGNIZED, GeminiPage.evaluate(200, home,
+            page("\"translation\":\"Gemini isn't available in your country\"", null)).reason)
+    }
+
     /** The head of the page the way Gemini wraps its flags: escaped JSON inside a script. */
     private fun page(flags: String, region: String? = "USA") = buildString {
         append("<!doctype html><html lang=\"en\"><head><title>Gemini</title>")
@@ -50,11 +66,11 @@ class GeminiPageTest {
     fun unescapedJsonAndDoubleEscapedSwitchesAreReadToo() {
         assertEquals(
             GeminiStatus.AVAILABLE,
-            GeminiPage.evaluate(200, home, "{\"45631641\": true}").status
+            GeminiPage.evaluate(200, home, page("{\"45631641\": true}")).status
         )
         assertEquals(
             GeminiStatus.AVAILABLE,
-            GeminiPage.evaluate(200, home, "x\\\\\\\"45631641\\\\\\\":true y").status
+            GeminiPage.evaluate(200, home, page("x\\\\\\\"45631641\\\\\\\":true y")).status
         )
     }
 
@@ -80,18 +96,18 @@ class GeminiPageTest {
     // ------------------------------------------------------------------ not offered there
 
     @Test
-    fun switchOffIsUnsupportedRegion() {
+    fun switchOffWithACountryIsNotAnExplicitRestriction() {
         val r = GeminiPage.evaluate(200, home, page("\"nQyAE\":{\\\"45631641\\\":false}", region = "RUS"))
-        assertEquals(GeminiStatus.UNSUPPORTED_REGION, r.status)
-        assertEquals(GeminiReason.UNSUPPORTED_REGION_LIST, r.reason)
+        assertEquals(GeminiStatus.BLOCKED_OR_ERROR, r.status)
+        assertEquals(GeminiReason.UNSURE, r.reason)
         assertEquals("RU", r.regionAlpha2)
     }
 
     @Test
-    fun arrayFormSwitchOffIsUnsupportedRegion() {
+    fun arrayFormSwitchOffIsInconclusive() {
         val r = GeminiPage.evaluate(200, home, page("\"x\":\"[[45631641,null,false]]\"", region = "CHN"))
-        assertEquals(GeminiStatus.UNSUPPORTED_REGION, r.status)
-        assertEquals(GeminiReason.UNSUPPORTED_REGION_LIST, r.reason)
+        assertEquals(GeminiStatus.BLOCKED_OR_ERROR, r.status)
+        assertEquals(GeminiReason.UNSURE, r.reason)
     }
 
     @Test
@@ -103,10 +119,10 @@ class GeminiPageTest {
     }
 
     @Test
-    fun noSwitchButAnUnsupportedRegionIsUnsupported() {
+    fun countryAloneCannotEstablishARestriction() {
         val r = GeminiPage.evaluate(200, home, page("\"z\":1", region = "IRN"))
-        assertEquals(GeminiStatus.UNSUPPORTED_REGION, r.status)
-        assertEquals(GeminiReason.UNSUPPORTED_REGION_LIST, r.reason)
+        assertEquals(GeminiStatus.BLOCKED_OR_ERROR, r.status)
+        assertEquals(GeminiReason.UNRECOGNIZED, r.reason)
         assertEquals("IR", r.regionAlpha2)
     }
 
@@ -118,10 +134,10 @@ class GeminiPageTest {
     // ------------------------------------------------------------------ couldn't check
 
     @Test
-    fun noSwitchOnGeminisPageInASupportedRegionWorks() {
+    fun changedPageWithNoSwitchCannotProveAccess() {
         val r = GeminiPage.evaluate(200, home, page("\"z\":1", region = "NLD"))
-        assertEquals(GeminiStatus.AVAILABLE, r.status)
-        assertEquals(GeminiReason.SUPPORTED_REGION, r.reason)
+        assertEquals(GeminiStatus.BLOCKED_OR_ERROR, r.status)
+        assertEquals(GeminiReason.UNRECOGNIZED, r.reason)
         assertEquals("NLD", r.region)
     }
 
@@ -137,7 +153,7 @@ class GeminiPageTest {
         val body = page("\"z\":1", region = null) + "<p>This feature is not available in your country</p>"
         assertEquals(GeminiStatus.BLOCKED_OR_ERROR, GeminiPage.evaluate(200, home, body).status)
         val inGermany = page("\"z\":1", region = "DEU") + "<p>Gemini isn't available in your country</p>"
-        assertEquals(GeminiStatus.AVAILABLE, GeminiPage.evaluate(200, home, inGermany).status)
+        assertEquals(GeminiStatus.UNSUPPORTED_REGION, GeminiPage.evaluate(200, home, inGermany).status)
     }
 
     @Test
@@ -177,11 +193,11 @@ class GeminiPageTest {
     }
 
     @Test
-    fun aRedirectToSignInIsUnrecognized() {
+    fun aRedirectToSignInRequiresUserAction() {
         val body = "<html><head><title>Sign in - Google Accounts</title></head><body>Email or phone</body></html>"
         val r = GeminiPage.evaluate(200, "https://accounts.google.com/ServiceLogin?continue=https://gemini.google.com/app", body)
         assertEquals(GeminiStatus.BLOCKED_OR_ERROR, r.status)
-        assertEquals(GeminiReason.UNRECOGNIZED, r.reason)
+        assertEquals(GeminiReason.SIGN_IN, r.reason)
     }
 
     @Test
@@ -229,7 +245,7 @@ class GeminiPageTest {
 
     @Test
     fun freshnessIsMeasuredFromTheCheck() {
-        val r = GeminiResult(GeminiStatus.AVAILABLE, GeminiReason.FLAG_ON, checkedAt = 1_000)
+        val r = GeminiResult(GeminiStatus.AVAILABLE, GeminiReason.FLAG_ON, checkedAt = 90_000, measuredAtMs = 1_000)
         assertTrue(r.isFresh(now = 2_000, maxAgeMs = 5_000))
         assertFalse(r.isFresh(now = 10_000, maxAgeMs = 5_000))
         // A clock that went back does not make an old verdict look new.

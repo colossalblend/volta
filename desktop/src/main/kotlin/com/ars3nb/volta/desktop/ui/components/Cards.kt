@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -70,6 +73,10 @@ import androidx.compose.ui.unit.sp
 import com.ars3nb.volta.core.ping.LiveCheck
 import com.ars3nb.volta.core.ping.SweepBoard
 import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
+import com.ars3nb.volta.core.server.ServerPresentation
+import com.ars3nb.volta.desktop.i18n.R
+import com.ars3nb.volta.desktop.i18n.stringResource
 import com.ars3nb.volta.data.model.NetworkRegime
 import com.ars3nb.volta.data.model.ProtocolType
 import com.ars3nb.volta.data.model.ServerEntity
@@ -126,26 +133,7 @@ fun groupLabel(role: ServerRole, s: Strings): Pair<String, Boolean?> = when (rol
     ServerRole.AUTO -> s.balancer to null
 }
 
-/** "VLESS · Reality · XHTTP": what a row says about how it connects. */
-fun transportLabel(server: ServerEntity): String {
-    val transport = when (server.network.lowercase()) {
-        "ws" -> "WS"
-        "grpc" -> "gRPC"
-        "xhttp", "splithttp" -> "XHTTP"
-        "httpupgrade" -> "HTTPUpgrade"
-        "kcp", "mkcp" -> "mKCP"
-        else -> ""
-    }
-    val security = when (server.security.lowercase()) {
-        "reality" -> "Reality"
-        "tls" -> "TLS"
-        else -> ""
-    }
-    if (server.protocol == ProtocolType.AMNEZIAWG) {
-        return com.ars3nb.volta.core.parser.AmneziaConfigs.generationLabel(server.network)
-    }
-    return listOf(server.protocol.label, security, transport).filter { it.isNotBlank() }.joinToString(" · ")
-}
+fun transportLabel(server: ServerEntity): String = ServerNames.display(server).details
 
 /**
  * One action in a server's menu. [content], when given, is drawn in its place instead of
@@ -178,6 +166,10 @@ fun ServerRow(
     live: LiveCheck? = null,
     /** The clock the stored figure's age is judged by; 0 never dims it. */
     now: Long = 0,
+    wide: Boolean = false,
+    presentation: ServerPresentation = ServerNames.display(server),
+    geminiConfirmed: Boolean = false,
+    expireAt: Long = 0,
     /** The menu closed (to forget an answer shown in it). */
     onMenuClosed: () -> Unit = {}
 ) {
@@ -216,6 +208,7 @@ fun ServerRow(
             border = if (selected && !inGroup) BorderStroke(1.5.dp, scheme.primary) else null,
             modifier = Modifier
                 .fillMaxWidth()
+                .focusOutline(shape)
                 .clip(shape)
                 .pointerInput(server.id) {
                     awaitPointerEventScope {
@@ -254,7 +247,7 @@ fun ServerRow(
                     if (!supported) {
                         Icon(Icons.Rounded.Warning, null, tint = palette.poor, modifier = Modifier.size(18.dp))
                     } else {
-                        val code = Countries.of(server.remark).code
+                        val code = remember(server.remark) { Countries.of(server.remark).code }
                         if (inGroup || code == Countries.UNKNOWN_CODE) {
                             Text(
                                 protocolBadge(server),
@@ -274,54 +267,43 @@ fun ServerRow(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
+                val subscription = subscriptionName.ifBlank { s.addedManually }
+                val suffix = presentation.number?.let { " №$it" }?.takeIf { presentation.title.endsWith(it) }.orEmpty()
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (server.isFavorite) {
-                            Icon(
-                                Icons.Rounded.Star,
-                                null,
-                                tint = scheme.primary,
-                                modifier = Modifier.padding(end = 4.dp).size(15.dp)
-                            )
-                        }
                         Text(
-                            Countries.withoutLeadingFlag(server.remark),
+                            presentation.title.removeSuffix(suffix),
+                            modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (suffix.isNotEmpty()) Text(suffix, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(
-                        if (inGroup) {
-                            listOf(transportLabel(server), subscriptionName.ifBlank { s.addedManually })
-                                .joinToString(" · ")
-                        } else {
-                            subscriptionName.ifBlank { s.addedManually }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!wide) {
+                        Text(presentation.details, style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        ServerSubscription(subscription, expireAt)
+                    }
                     if (!supported) {
                         Text(s.notOnWindows, style = MaterialTheme.typography.labelSmall, color = palette.poor)
                     } else if (server.failStreak > 0) {
                         Text(s.recentlyFailed, style = MaterialTheme.typography.labelSmall, color = palette.fair)
                     }
                 }
+                if (wide) {
+                    Text(presentation.details, Modifier.width(184.dp).padding(end = 8.dp),
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    Column(Modifier.width(190.dp)) { ServerSubscription(subscription, expireAt) }
+                }
                 Spacer(Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End) {
+                Column(Modifier.width(if (wide) 100.dp else 84.dp), horizontalAlignment = Alignment.End) {
                     LatencyChip(shown, stale, animate = live != null)
                     Spacer(Modifier.height(3.dp))
-                    if (selected) {
-                        Icon(
-                            Icons.Rounded.CheckCircle,
-                            contentDescription = s.chosen,
-                            tint = scheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selected) Icon(Icons.Rounded.CheckCircle, s.chosen,
+                            Modifier.padding(end = 4.dp).size(16.dp), tint = scheme.primary)
                         val (label, home) = groupLabel(server.role, s)
                         Text(
                             label,
@@ -329,6 +311,15 @@ fun ServerRow(
                             fontWeight = FontWeight.Bold,
                             color = groupColor(home)
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (server.isFavorite) Icon(Icons.Rounded.Star, s.favorites, Modifier.size(16.dp), tint = scheme.primary)
+                        if (presentation.ai) Icon(Icons.Rounded.SmartToy, stringResource(R.string.servers_filter_ai),
+                            Modifier.size(16.dp), tint = scheme.primary)
+                        if (presentation.gaming) Icon(Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming),
+                            Modifier.size(16.dp), tint = scheme.tertiary)
+                        if (geminiConfirmed) Icon(Icons.Rounded.AutoAwesome, stringResource(R.string.gemini_available),
+                            Modifier.size(16.dp), tint = palette.good)
                     }
                 }
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) {
@@ -374,6 +365,14 @@ fun ServerRow(
 
 /** What a row shows while its server waits its turn in a sweep. */
 private const val PENDING_FIGURE = -2L
+
+@Composable
+private fun ServerSubscription(name: String, expireAt: Long) {
+    Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (expireAt > 0) Text(formatExpiry(expireAt), style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
 
 /**
  * A row's figure: signal bars and the time. In a sweep it waits as a faint dot and the

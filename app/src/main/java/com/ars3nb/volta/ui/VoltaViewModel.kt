@@ -46,6 +46,10 @@ import com.ars3nb.volta.data.model.TrafficStats
 import com.ars3nb.volta.data.model.VpnConnectionState
 import com.ars3nb.volta.data.prefs.DesignTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -113,6 +117,65 @@ data class VoltaUiState(
             vpnState == VpnConnectionState.DISCONNECTING
 }
 
+/** Main-thread owner of the whole request, including the settings write before a pick. */
+internal class ConnectWork(private val scope: CoroutineScope, private val failed: (Exception) -> Unit) {
+    val phase = MutableStateFlow(ConnectPhase.IDLE)
+    private var job: Job? = null
+    private var target: ConnectMode? = null
+
+    fun cancel() {
+        val old = job
+        job = null
+        target = null
+        phase.value = ConnectPhase.IDLE
+        old?.cancel()
+    }
+
+    fun start(mode: ConnectMode? = null, initial: ConnectPhase = ConnectPhase.PREPARING, run: suspend () -> Unit) {
+        if (job?.isActive == true && mode == target) return
+        cancel()
+        target = mode
+        phase.value = initial
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                failed(e)
+            } finally {
+                if (job === coroutineContext[Job]) {
+                    job = null
+                    target = null
+                    phase.value = ConnectPhase.IDLE
+                }
+            }
+        }
+        job = next
+        next.start()
+    }
+
+    fun select(
+        mode: ConnectMode, session: () -> Long?, read: suspend () -> ConnectMode,
+        save: suspend (ConnectMode) -> Unit, forget: () -> Unit, pick: suspend () -> Unit,
+        link: Boolean = false
+    ) {
+        val live = session()
+        val recheck = !link && live != null && mode != ConnectMode.MANUAL
+        start(mode, if (recheck) ConnectPhase.RECHECKING else ConnectPhase.IDLE) {
+            val same = read() == mode
+            currentCoroutineContext().ensureActive()
+            if (!same) save(mode)
+            currentCoroutineContext().ensureActive()
+            if (session() != live || (!recheck && !link) || (link && same && live != null)) return@start
+            if (link) phase.value = ConnectPhase.PREPARING
+            if (recheck && same) forget()
+            pick()
+        }
+    }
+}
+
 class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     private val context: Application get() = getApplication()
@@ -129,7 +192,11 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     /** Null until read from the settings: the list never shows unfiltered first. */
     private val _serversView = MutableStateFlow<ServersView?>(null)
     private val _runningScope = MutableStateFlow<BalancerScope?>(null)
-    private val _connectPhase = MutableStateFlow(ConnectPhase.IDLE)
+    private val work = ConnectWork(viewModelScope) { e ->
+        _message.value = (e as? UiTextException)?.text ?: UiText.of(R.string.home_connect_failed)
+    }
+    private val _connectPhase = work.phase
+    private val screenshots = !System.getProperty("volta.shots").isNullOrBlank()
 
     /**
      * The device id, read once off the main thread: the first read asks MediaDrm, which
@@ -138,7 +205,8 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     private val _hwid = MutableStateFlow("")
     val hwid: StateFlow<String> = _hwid.asStateFlow()
     private var retryJob: Job? = null
-    private var connectJob: Job? = null
+    private var startupJob: Job? = null
+    private var stopped = false
 
     val needsVpnPermission = _needsVpnPermission.asStateFlow()
     /** The server list as it was left (filters, order, search, open countries). */
@@ -172,8 +240,9 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      */
     val connectPhase = combine(_connectPhase, repo.autoPicking, repo.pickPhase) { own, picking, phase ->
         when {
+            picking && phase != null -> ConnectPhase.of(phase)
             own != ConnectPhase.IDLE -> own
-            picking -> phase?.let(ConnectPhase::of) ?: ConnectPhase.PREPARING
+            picking -> ConnectPhase.PREPARING
             else -> ConnectPhase.IDLE
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ConnectPhase.IDLE)
@@ -263,7 +332,10 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
         ConnectionSlice(state, server, traffic, since, error)
     }
 
-    private val local = combine(_busy, _message, _probes, _regime, _ip) { busy, msg, probes, regime, ip ->
+    private val busy = combine(_busy, _connectPhase, _runningScope) { other, phase, running ->
+        other || phase != ConnectPhase.IDLE || running != null
+    }
+    private val local = combine(busy, _message, _probes, _regime, _ip) { busy, msg, probes, regime, ip ->
         LocalSlice(busy, msg, probes, regime, ip)
     }
 
@@ -358,7 +430,21 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     fun setUpdateBeta(v: Boolean) = viewModelScope.launch { updater.setBeta(v) }
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { _hwid.value = repo.hwid() }
+        if (!screenshots) viewModelScope.launch(Dispatchers.IO) { _hwid.value = repo.hwid() }
+        viewModelScope.launch {
+            var previous = repo.vpnState.value
+            repo.vpnState.collect { state ->
+                // A notification can stop the service without calling this ViewModel.
+                if (state == VpnConnectionState.DISCONNECTING ||
+                    (state == VpnConnectionState.DISCONNECTED && previous != state &&
+                        previous != VpnConnectionState.DISCONNECTING)
+                ) {
+                    stopped = true
+                    cancelPending()
+                }
+                previous = state
+            }
+        }
         viewModelScope.launch {
             _serversView.value = repo.serversView.first()
             // Written a moment after the last change: typing a search is one write.
@@ -377,6 +463,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
                         .getOrDefault(NetworkRegime.UNKNOWN)
                 }
             }
+            if (screenshots) return@launch
             launch { runCatching { updater.checkOnLaunch() } }
             launch { followExitAddress() }
             launch { stopConnectWithoutInternet() }
@@ -390,8 +477,8 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
             // The setting says "connect on launch", so honour it here too — the boot
             // receiver alone only covered a reboot.
             if (repo.autoConnect.first() &&
-                uiState.value.vpnState == VpnConnectionState.DISCONNECTED &&
-                repo.servers.first().isNotEmpty()
+                repo.servers.first().isNotEmpty() && !stopped &&
+                repo.vpnState.value == VpnConnectionState.DISCONNECTED && !picking()
             ) {
                 connect()
             }
@@ -403,34 +490,34 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * after every switch to another server, and the real one once it is off.
      */
     private suspend fun followExitAddress() {
-        combine(repo.vpnState, repo.liveServerId) { state, liveId ->
-            state to (if (state == VpnConnectionState.CONNECTED) liveId else null)
+        combine(repo.vpnState, repo.liveServerId, repo.connectedSince) { state, liveId, since ->
+            Triple(state, liveId, since)
         }
             .distinctUntilChanged()
-            .collectLatest { (state, _) ->
-                when (state) {
-                    VpnConnectionState.CONNECTED -> {
-                        _ip.value = null
-                        // The core needs a moment before its local proxy answers, and a
-                        // node that is still warming up may drop the first lookups.
-                        for (wait in longArrayOf(500, 1_500, 3_000, 6_000, 12_000, 30_000)) {
-                            delay(wait)
-                            val info = runCatching { repo.fetchIp() }.getOrNull()
-                            if (info != null && info.ip.isNotBlank()) {
-                                _ip.value = info
-                                break
-                            }
-                        }
+            .collectLatest { (state, id, since) ->
+                _ip.value = null
+                val waits = when (state) {
+                    VpnConnectionState.CONNECTED -> longArrayOf(500, 1_500, 3_000, 6_000, 12_000, 30_000)
+                    VpnConnectionState.DISCONNECTED -> longArrayOf(500)
+                    else -> return@collectLatest
+                }
+                fun current() = state == repo.vpnState.value && id == repo.liveServerId.value &&
+                    since == repo.connectedSince.value
+                for (wait in waits) {
+                    delay(wait)
+                    if (!current()) return@collectLatest
+                    val info = try {
+                        repo.fetchIp()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        continue
                     }
-                    VpnConnectionState.DISCONNECTED -> {
-                        if (_ip.value != null) _ip.value = null
-                        delay(500)
-                        runCatching { repo.fetchIp() }.getOrNull()
-                            ?.takeIf { it.ip.isNotBlank() }
-                            ?.let { _ip.value = it }
-                    }
-                    else -> {
-                        _ip.value = null
+                    currentCoroutineContext().ensureActive()
+                    if (!current()) return@collectLatest
+                    if (info.ip.isNotBlank()) {
+                        _ip.value = info
+                        break
                     }
                 }
             }
@@ -442,23 +529,26 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runStartupProbesForce() {
-        viewModelScope.launch {
+        if (screenshots || picking() || startupJob?.isActive == true) return
+        startupJob = viewModelScope.launch {
             try {
                 // Probing while the tunnel is up would describe the exit, not this network.
                 // Without LTE servers there is no Home-or-LTE choice to make: no probe.
-                if (!repo.isConnected() &&
-                    com.ars3nb.volta.core.balancer.GuardPolicy.hasLte(repo.servers.first())
+                if (com.ars3nb.volta.core.balancer.GuardPolicy.hasLte(repo.servers.first()) &&
+                    repo.vpnState.value == VpnConnectionState.DISCONNECTED
                 ) {
                     val (regime, probes) = repo.probeNetwork()
+                    currentCoroutineContext().ensureActive()
+                    if (repo.vpnState.value != VpnConnectionState.DISCONNECTED) return@launch
                     _regime.value = regime
                     _probes.value = probes
                 }
                 _startupDone.value = true
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
+                _message.value = UiText.of(R.string.home_check_failed)
             }
-            runCatching { repo.fetchIp() }.getOrNull()
-                ?.takeIf { it.ip.isNotBlank() }
-                ?.let { _ip.value = it }
         }
     }
 
@@ -466,11 +556,11 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleConnect() {
         // A tap while the server is still being chosen stops the attempt.
-        if (connectPhase.value != ConnectPhase.IDLE) {
+        if (picking() || _needsVpnPermission.value) {
             cancelConnect()
             return
         }
-        when (uiState.value.vpnState) {
+        when (repo.vpnState.value) {
             VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING -> disconnect()
             else -> connect()
         }
@@ -481,17 +571,36 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * that was already up stays on its server; one that was off stays off.
      */
     fun cancelConnect() {
-        connectJob?.cancel()
-        connectJob = null
-        repo.cancelPick()
-        _connectPhase.value = ConnectPhase.IDLE
-        _busy.value = false
+        stopped = true
+        cancelPending()
         _message.value = UiText.of(R.string.home_connect_cancelled)
     }
 
+    private fun picking() = _connectPhase.value != ConnectPhase.IDLE || repo.autoPicking.value
+
+    private fun cancelChecks() {
+        retryJob?.cancel()
+        retryJob = null
+        _runningScope.value = null
+        startupJob?.cancel()
+    }
+
+    private fun cancelPending() {
+        selectSeq++
+        cancelChecks()
+        work.cancel()
+        _needsVpnPermission.value = false
+        if (repo.autoPicking.value) repo.cancelPick()
+    }
+
     fun connect() {
-        // No internet at all: say so instead of spinning through a pick that can't work.
-        val internet = InternetCheck.status(getApplication())
+        if (picking() || _needsVpnPermission.value) return
+        cancelChecks()
+        work.start { prepareConnect() }
+    }
+
+    private suspend fun prepareConnect() {
+        val internet = withContext(Dispatchers.IO) { InternetCheck.status(context) }
         if (internet.blocksConnect) {
             _message.value = noInternetMessage(internet)
             return
@@ -500,7 +609,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
             _needsVpnPermission.value = true
             return
         }
-        doConnect()
+        pick()
     }
 
     /**
@@ -517,11 +626,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
             }
             .collect { internet ->
                 if (internet.blocksConnect && _connectPhase.value != ConnectPhase.IDLE) {
-                    connectJob?.cancel()
-                    connectJob = null
-                    repo.cancelPick()
-                    _connectPhase.value = ConnectPhase.IDLE
-                    _busy.value = false
+                    cancelPending()
                     _message.value = noInternetMessage(internet)
                 }
             }
@@ -537,52 +642,41 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A launcher shortcut: switch to [mode] and bring the tunnel up there. */
     fun connectIn(mode: ConnectMode) {
-        viewModelScope.launch {
-            val same = repo.connectMode.first() == mode
-            repo.setConnectMode(mode)
-            // Already up in that group: nothing to do. Up elsewhere: move it here.
-            if (same && uiState.value.isConnected) return@launch
-            if (connectPhase.value == ConnectPhase.IDLE) connect()
-        }
+        selectMode(mode, link = true)
     }
 
     fun onVpnPermissionResult(granted: Boolean) {
+        if (!_needsVpnPermission.value) return
         _needsVpnPermission.value = false
         if (granted) doConnect() else _message.value = UiText.of(R.string.home_vpn_permission_needed)
     }
 
     private fun doConnect() {
+        cancelChecks()
+        work.start { pick() }
+    }
+
+    private suspend fun pick() {
         _routingDirty.value = false
-        connectJob = viewModelScope.launch {
-            _busy.value = true
-            _connectPhase.value = ConnectPhase.PREPARING
-            try {
-                val decision = repo.connectWithMode { phase ->
-                    _connectPhase.value = ConnectPhase.of(phase)
-                }
-                if (decision != null) {
-                    if (decision.probes.isNotEmpty()) {
-                        _regime.value = decision.regime
-                        _probes.value = decision.probes
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _message.value = e.uiText(UiText.of(R.string.home_connect_failed))
-            } finally {
-                _busy.value = false
-                _connectPhase.value = ConnectPhase.IDLE
-            }
+        val decision = repo.connectWithMode() ?: return
+        currentCoroutineContext().ensureActive()
+        if (decision.probes.isNotEmpty()) {
+            _regime.value = decision.regime
+            _probes.value = decision.probes
         }
     }
 
     /** Picking a mode while connected moves the tunnel to that group right away. */
     fun setConnectMode(mode: ConnectMode) {
-        viewModelScope.launch {
-            repo.setConnectMode(mode)
-            if (uiState.value.isConnected && mode != ConnectMode.MANUAL) doConnect()
-        }
+        selectMode(mode, link = false)
+    }
+
+    private fun selectMode(mode: ConnectMode, link: Boolean) {
+        cancelChecks()
+        selectSeq++
+        work.select(mode, session = { if (repo.isConnected()) repo.connectedSince.value else null },
+            read = { repo.connectMode.first() }, save = { repo.setConnectMode(it) },
+            forget = { repo.forgetNetwork() }, pick = { if (link) prepareConnect() else pick() }, link = link)
     }
 
     fun setRefreshOnLaunch(v: Boolean) = viewModelScope.launch { repo.setRefreshOnLaunch(v) }
@@ -591,15 +685,21 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     fun setHideBalancers(v: Boolean) = viewModelScope.launch { repo.setHideBalancers(v) }
 
     fun setSimpleMode(v: Boolean) = viewModelScope.launch {
-        val wasElsewhere = uiState.value.isConnected &&
+        cancelPending()
+        val mine = ++selectSeq
+        val wasElsewhere = repo.isConnected() &&
             repo.connectMode.first() != ConnectMode.AUTO_HOME_LTE
         repo.setSimpleMode(v)
         // Switching on while connected in another mode moves the tunnel to Home+LTE.
-        if (v && wasElsewhere && connectPhase.value == ConnectPhase.IDLE) doConnect()
+        if (v && wasElsewhere && mine == selectSeq && repo.isConnected() && !picking()) doConnect()
     }
 
 
-    fun disconnect() = repo.disconnect()
+    fun disconnect() {
+        stopped = true
+        cancelPending()
+        repo.disconnect()
+    }
 
     // ---------------------------------------------------------------- servers
 
@@ -613,11 +713,13 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * tunnel once the taps settle.
      */
     fun selectServer(id: Long) {
+        cancelPending()
         val mine = ++selectSeq
         viewModelScope.launch {
             selectLock.withLock {
                 if (mine != selectSeq) return@withLock
                 repo.setConnectMode(ConnectMode.MANUAL)
+                if (mine != selectSeq) return@withLock
                 repo.selectServer(id)
             }
         }
@@ -639,9 +741,11 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setAutoBySubscription(v: Boolean) = viewModelScope.launch {
+        cancelPending()
+        val mine = ++selectSeq
         repo.setAutoBySubscription(v)
         // Switching it off lifts a limit the tunnel was picked under.
-        if (!v && repo.autoSubscription.first() > 0) moveIfAuto()
+        if (!v && repo.autoSubscription.first() > 0) moveIfAuto(mine)
     }
 
     /**
@@ -649,14 +753,18 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * from all). A live tunnel moves into that subscription right away.
      */
     fun setAutoSubscription(subscriptionId: Long) = viewModelScope.launch {
+        val before = selectSeq
         if (repo.autoSubscription.first() == subscriptionId) return@launch
+        if (before != selectSeq) return@launch
+        cancelPending()
+        val mine = selectSeq
         repo.setAutoSubscription(subscriptionId)
-        moveIfAuto()
+        moveIfAuto(mine)
     }
 
-    private suspend fun moveIfAuto() {
-        if (uiState.value.isConnected && repo.connectMode.first() != ConnectMode.MANUAL &&
-            connectPhase.value == ConnectPhase.IDLE
+    private suspend fun moveIfAuto(mine: Long) {
+        if (repo.connectMode.first() != ConnectMode.MANUAL && mine == selectSeq &&
+            repo.isConnected() && !picking()
         ) {
             doConnect()
         }
@@ -740,37 +848,48 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * list of servers all falsely marked dead.
      */
     fun runBalancer(scope: BalancerScope) {
-        retryJob?.cancel()
-        retryJob = null
-        viewModelScope.launch { runBalancerOnce(scope, allowRetry = true) }
-    }
-
-    private suspend fun runBalancerOnce(scope: BalancerScope, allowRetry: Boolean) {
-        _busy.value = true
-        _runningScope.value = scope
-        try {
-            val decision = repo.runAutobalancer(scope)
-            if (decision.probes.isNotEmpty()) {
-                _regime.value = decision.regime
-                _probes.value = decision.probes
+        if (picking() || _runningScope.value == scope) return
+        cancelChecks()
+        val state = repo.vpnState.value
+        val since = repo.connectedSince.value
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val mode = repo.connectMode.first()
+                val subscription = repo.autoSubscription.first()
+                val scoped = repo.autoBySubscription.first()
+                if (!runBalancerOnce(scope)) return@launch
+                _runningScope.value = null
+                delay(RETRY_DELAY_MS)
+                if (repo.connectMode.first() != mode || repo.autoSubscription.first() != subscription ||
+                    repo.autoBySubscription.first() != scoped || repo.vpnState.value != state ||
+                    repo.connectedSince.value != since || picking()
+                ) return@launch
+                runBalancerOnce(scope)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                _message.value = (e as? UiTextException)?.text ?: UiText.of(R.string.home_pick_failed)
+            } finally {
+                if (retryJob === coroutineContext[Job]) _runningScope.value = null
             }
-            _message.value = decision.reason
-            if (decision.retryLater && allowRetry) scheduleRetry(scope)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            _message.value = e.uiText(UiText.of(R.string.home_pick_failed))
-        } finally {
-            _busy.value = false
-            _runningScope.value = null
         }
+        retryJob = job
+        _runningScope.value = scope
+        job.start()
     }
 
-    private fun scheduleRetry(scope: BalancerScope) {
-        retryJob = viewModelScope.launch {
-            delay(RETRY_DELAY_MS)
-            runBalancerOnce(scope, allowRetry = false)
+    private suspend fun runBalancerOnce(scope: BalancerScope): Boolean {
+        currentCoroutineContext().ensureActive()
+        _runningScope.value = scope
+        val decision = repo.runAutobalancer(scope)
+        currentCoroutineContext().ensureActive()
+        if (decision.probes.isNotEmpty()) {
+            _regime.value = decision.regime
+            _probes.value = decision.probes
         }
+        _message.value = decision.reason
+        return decision.retryLater
     }
 
     // ---------------------------------------------------------- subscriptions
@@ -887,16 +1006,19 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
                 val mode = action.mode
                 if (mode != null) {
                     connectIn(mode)
-                } else if (!uiState.value.isConnected && !uiState.value.isBusyConnecting &&
-                    connectPhase.value == ConnectPhase.IDLE
+                } else if (repo.vpnState.value in listOf(VpnConnectionState.DISCONNECTED, VpnConnectionState.ERROR) &&
+                    !picking()
                 ) {
                     connect()
                 }
                 onComplete(true)
             }
             VoltaLinks.Disconnect -> {
-                if (connectPhase.value != ConnectPhase.IDLE) cancelConnect()
-                if (uiState.value.isConnected || uiState.value.isBusyConnecting) disconnect()
+                if (repo.isConnected() || repo.vpnState.value == VpnConnectionState.CONNECTING) disconnect()
+                else {
+                    stopped = true
+                    cancelPending()
+                }
                 onComplete(true)
             }
             VoltaLinks.Toggle -> {
@@ -1033,6 +1155,9 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     private fun touchRouting() {
         if (uiState.value.isConnected) _routingDirty.value = true
     }
+
+    suspend fun rollbackGeo(subscriptionId: Long): Boolean =
+        repo.rollback(subscriptionId).also { restored -> if (restored) touchRouting() }
 
     /**
      * Pending routing changes reach the running tunnel, on the node it runs on. (A
@@ -1365,6 +1490,7 @@ data class PickSummary(
 enum class ConnectPhase(@StringRes val caption: Int) {
     IDLE(0),
     PREPARING(R.string.home_phase_preparing),
+    RECHECKING(R.string.home_phase_rechecking),
     PROBING(R.string.home_phase_probing),
     MEASURING(R.string.home_phase_measuring),
     REFINING(R.string.home_phase_refining);

@@ -7,12 +7,16 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+  NDK_VERSION: '28.2.13676358'
+
 jobs:
   android:
     if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
+    timeout-minutes: 55
+    steps: &platform_steps
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -20,18 +24,58 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - &setup_go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.6'
+          cache: false
       - name: Android SDK 37
+        if: runner.os == 'Linux'
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager" 'platform-tools' 'build-tools;36.0.0'
+          "$sdkmanager" 'platform-tools' 'build-tools;36.0.0' "ndk;$NDK_VERSION"
           "$sdkmanager" 'platforms;android-37' || "$sdkmanager" 'platforms;android-37.0'
-      - name: Android GithubDebug unit tests
+      - name: Verify Xray downloads and select OpenFlux commit
+        id: pins
+        run: python .github/scripts/verify.py prepare
+      - name: OpenFlux source
+        uses: actions/checkout@v5
+        with:
+          repository: p1neappleXpress/OpenFlux
+          ref: ${{ steps.pins.outputs.openflux }}
+          path: upstream-openflux
+          persist-credentials: false
+      - name: Build both helpers and verify Go dependencies
+        run: python .github/scripts/verify.py helpers
+      - name: Resolved runtime dependencies
+        shell: bash
         run: |
-          sha256sum app/libs/libv2ray.aar
+          task=:app:dependencyInsight
+          config=githubDebugRuntimeClasspath
+          modules=(kotlinx-coroutines-core okhttp)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP")
+            cd desktop
+            task=dependencyInsight
+            config=runtimeClasspath
+            modules=(kotlinx-coroutines-core gson jna)
+          fi
+          for module in "${modules[@]}"; do
+            ./gradlew --no-build-cache --no-configuration-cache --console=plain -q "$task" \
+              --configuration "$config" --dependency "$module" > "$RUNNER_TEMP/insight.txt"
+            grep -E "^[a-zA-Z0-9_.-]+:${module}(-jvm)?:[0-9][^ ]*([[:space:]]+\\(.*\\))?[[:space:]]*$" \
+              "$RUNNER_TEMP/insight.txt" | awk '{print $1}' | sort -u | tee -a "$RUNNER_TEMP/reports/dependencies.txt"
+          done
+      - name: Android GithubDebug unit tests
+        if: runner.os == 'Linux'
+        run: |
           ./gradlew --no-build-cache --no-configuration-cache --stacktrace \
             '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testGithubDebugUnitTest
-      - &junit_summary
-        name: Count JUnit results
+      - name: Windows desktop unit tests
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: .\gradlew.bat --no-build-cache --no-configuration-cache --stacktrace test
+      - name: Count JUnit results
         if: ${{ !cancelled() }}
         shell: python
         run: |
@@ -39,6 +83,8 @@ jobs:
           from pathlib import Path
           from xml.etree import ElementTree
 
+          reports = Path(os.environ['RUNNER_TEMP']) / 'reports'
+          reports.mkdir(exist_ok=True)
           directory = {
               'android': 'app/build/test-results/testGithubDebugUnitTest',
               'desktop': 'desktop/build/test-results/test',
@@ -48,26 +94,46 @@ jobs:
               suite = ElementTree.parse(report).getroot()
               for key in counts:
                   counts[key] += int(suite.get(key, '0'))
-          print(' '.join(f'{key}={value}' for key, value in counts.items()))
+          summary = ' '.join(f'{key}={value}' for key, value in counts.items())
+          print(summary)
+          (reports / 'junit.txt').write_text(summary + '\n', encoding='utf-8')
           if counts['tests'] <= counts['skipped']:
               raise SystemExit('No JUnit tests executed')
+      - name: Validate generated configs with the selected Xray
+        run: python .github/scripts/verify.py configs
+      - name: Android GithubDebug APK
+        if: runner.os == 'Linux'
+        run: |
+          ./gradlew --no-build-cache --no-configuration-cache \
+            '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:assembleGithubDebug
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/github/debug/*arm64-v8a*.apk
+      - name: Windows portable app
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: .\gradlew.bat --no-build-cache --no-configuration-cache createDistributable
+      - name: Verify packaged binaries and prepare test build
+        run: python .github/scripts/verify.py package
+      - uses: actions/upload-artifact@v5
+        with:
+          name: volta-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/tested/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - &reports
+        uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ github.job }}-${{ github.sha }}
+          path: ${{ runner.temp }}/reports/*.txt
+          retention-days: 1
+          if-no-files-found: error
 
   desktop:
     if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
     runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 21
-      - name: Windows desktop unit tests
-        working-directory: desktop
-        run: .\gradlew.bat --no-build-cache --no-configuration-cache --stacktrace test
-      - *junit_summary
+    timeout-minutes: 45
+    steps: *platform_steps
 
   helpers:
     if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
@@ -77,21 +143,29 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: helper/voltaproxy/go.mod
-          cache: false
+      - *setup_go
+      - name: Verify modules and vet Voltaproxy
+        working-directory: helper/voltaproxy
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/reports/go.txt"
+          go version | tee -a "$RUNNER_TEMP/reports/go.txt"
+          go mod download
+          go mod verify
+          go vet -mod=readonly ./...
       - name: Voltaproxy tests
         working-directory: helper/voltaproxy
         shell: bash
         run: |
           set -o pipefail
-          go test -v -count=1 -mod=readonly ./... | awk '
+          go test -v -count=1 -mod=readonly ./... | awk -v report="$RUNNER_TEMP/reports/go.txt" '
             { print }
             /^--- PASS:/ { passed++ }
             /^--- SKIP:/ { skipped++ }
             /^--- FAIL:/ { failed++ }
             END {
-              printf "tests=%d skipped=%d failures=%d\n", passed + skipped + failed, skipped, failed
+              summary=sprintf("tests=%d skipped=%d failures=%d", passed + skipped + failed, skipped, failed)
+              print summary; print summary >> report
               if (!passed && !failed) { print "No Go tests executed"; exit 1 }
             }'
+      - *reports

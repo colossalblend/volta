@@ -40,7 +40,7 @@
     <string name="d_howToPick">Як выбіраць сервер</string>
     <string name="d_autoConnectHint">Уключаць VPN, як толькі адкрываецца Volta.</string>
     <string name="d_systemProxyTitle">Сістэмны проксі Windows</string>
-    <string name="d_systemProxyHint">Браўзеры і большасць праграм ідуць праз VPN. Выключыце, каб накіроўваць праграмы на проксі ўручную.</string>
+    <string name="d_systemProxyHint">Дзейнічае толькі на праграмы, якія выкарыстоўваюць налады проксі Windows. Выключыце, каб наладзіць кожную праграму асобна.</string>
     <string name="d_localPortsLine">Проксі Volta: HTTP 127.0.0.1:%1$s і SOCKS5 127.0.0.1:%2$s</string>
     <string name="d_autostartTitle">Запускаць з Windows</string>
     <string name="d_autostartHint">Volta адкрываецца згорнутай у трэй пры ўваходзе ў сістэму.</string>
@@ -54,6 +54,6 @@
     <string name="d_dataFolderHint">Падпіскі, налады і журнал ядра</string>
     <string name="d_trayOpen">Адкрыць Volta</string>
     <string name="d_trayExit">Выхад</string>
-    <string name="d_trayTooltipOn">Volta — абаронена: %1$s</string>
+    <string name="d_trayTooltipOn">Volta — Падключана: %1$s</string>
     <string name="d_trayTooltipOff">Volta — выключана</string>
 </resources>

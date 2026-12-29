@@ -92,7 +92,7 @@ function Shot($name) {
         $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
         $bmp.Save((Join-Path $Shots "$name.png"))
         $g.Dispose(); $bmp.Dispose()
-    } catch { Write-Host "no screenshot ${name}: $_" }
+    } catch { Write-Host "no screenshot ${name}" }
 }
 
 function WaitFor([scriptblock]$condition, [int]$seconds) {
@@ -105,7 +105,6 @@ function WaitFor([scriptblock]$condition, [int]$seconds) {
 }
 
 function Run($exe, [string[]]$arguments, [int]$seconds = 300) {
-    Write-Host ">> $exe $($arguments -join ' ')"
     $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
     if (-not $p.WaitForExit($seconds * 1000)) { Fail "$exe did not finish in $seconds s"; try { $p.Kill() } catch {}; return -1 }
     return $p.ExitCode
@@ -141,11 +140,10 @@ function ProxyState() {
     return [pscustomobject]@{ Enable = $k.ProxyEnable; Server = $k.ProxyServer; Override = $k.ProxyOverride; Pac = $k.AutoConfigURL; Conn = $c }
 }
 $proxyAtStart = ProxyState
-Write-Host "Windows proxy at start: enable=$($proxyAtStart.Enable) server=$($proxyAtStart.Server)"
 function ProxyBack($when) {
     $now = ProxyState
     if ($now.Enable -eq 1 -and "$($now.Server)" -like "127.0.0.1:*" -and "$($now.Server)" -ne "$($proxyAtStart.Server)") {
-        Fail "$when left the Windows proxy on ($($now.Server)); put back"
+        Fail "$when left the Windows proxy on; restoring settings"
         $enable = if ($proxyAtStart.Enable) { [int]$proxyAtStart.Enable } else { 0 }
         Set-ItemProperty $inetKey -Name ProxyEnable -Value $enable -Type DWord
         foreach ($pair in @(@("ProxyServer", $proxyAtStart.Server), @("ProxyOverride", $proxyAtStart.Override), @("AutoConfigURL", $proxyAtStart.Pac))) {
@@ -196,7 +194,7 @@ Step "the installer window"
 
 $ui = Start-Process -FilePath $Setup -ArgumentList @("--lang", "ru", "--log", (Quote (Join-Path $Work "ui.log"))) -PassThru
 Start-Sleep -Seconds 6
-Check ([W]::Find($ui.Id, "Установка Volta") -ne [IntPtr]::Zero) "the installer window opens ($([W]::Titles($ui.Id)))"
+Check ([W]::Find($ui.Id, "Установка Volta") -ne [IntPtr]::Zero) "the installer window opens"
 Shot "real-installer-welcome-ru"
 Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
 
@@ -221,15 +219,9 @@ if ($LegacyMsi -and (Test-Path $LegacyMsi)) {
     $old = Start-Process -FilePath (Join-Path $legacyDir "Volta.exe") -PassThru
     $null = WaitFor { $old.HasExited -or (Test-Path (Join-Path $data "volta.json")) } 60
     Start-Sleep -Seconds 5
-    Write-Host "data before the old uninstaller: $(DataList)"
     $code = Run "msiexec.exe" @("/x", (Quote $LegacyMsi), "/qn", "/norestart", "REBOOT=ReallySuppress", "/l*v", (Quote (Join-Path $Work "legacy-uninstall.log"))) 300
     Write-Host "old uninstaller (msiexec /x, Volta running): exit $code; Volta still running: $(-not $old.HasExited)"
-    Write-Host "install folder after: $(if (Test-Path $legacyDir) { (Get-ChildItem $legacyDir -Name) -join ', ' } else { '(gone)' })"
-    Write-Host "data after the old uninstaller: $(DataList)"
-    Select-String -Path (Join-Path $Work "legacy-uninstall.log") -Pattern "RemoveFolder|RemoveFile|Roaming|RMSESSION|Restart Manager|shut down" -ErrorAction SilentlyContinue |
-        Select-Object -First 25 | ForEach-Object { Write-Host "   msi: $($_.Line.Trim())" }
     if (-not $old.HasExited) { Stop-Process -Id $old.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
-    Write-Host "proxy backup left behind: $(Test-Path (Join-Path $data 'proxy-backup.json')); Run entry: $((Get-ItemProperty $runKey -Name Volta -ErrorAction SilentlyContinue).Volta)"
 
     # Back again: the new installer must move this install over.
     $code = Run "msiexec.exe" @("/i", (Quote $LegacyMsi), "/qn", "/norestart", "REBOOT=ReallySuppress", "/l*v", (Quote (Join-Path $Work "legacy-install2.log"))) 300
@@ -281,9 +273,7 @@ Step "3. self-test"
 $selfLog = Join-Path $Work "self-test.log"
 $screens = Join-Path $Shots "app"
 $code = Run $exe @("--self-test", (Quote $selfLog), "--shots", (Quote $screens), "--proxy") 300
-if (Test-Path $selfLog) { Get-Content $selfLog -Encoding utf8 }
 Check ($code -eq 0) "self-test of the installed app (exit $code)"
-Copy-Item $selfLog (Join-Path $Shots "self-test.log") -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- 4. smoke test
 
@@ -320,7 +310,6 @@ Check $acked "the running Volta took the second start's message (ack path)"
 Start-Sleep -Seconds 2
 $fg = [W]::ForegroundPid()
 if ($fg -eq $voltaJava) { Ok "Volta's window got the focus" } else { Write-Host "::warning title=Focus::the foreground window belongs to pid $fg, not Volta ($voltaJava); CI desktops often refuse focus changes" }
-Select-String -Path $appLog -Pattern "instance:" | Select-Object -Last 4 | ForEach-Object { Write-Host "   $($_.Line)" }
 Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
 
 # Hidden to the tray (the window's ✕), then a second start brings it back.
@@ -340,7 +329,7 @@ $javaProc = Get-Process -Id $voltaJava
 [W]::NtSuspendProcess($javaProc.Handle) | Out-Null
 $third = Start-Process -FilePath $exe -PassThru
 $dialog = WaitFor { ((FindWin $third "Volta уже запущена") -ne [IntPtr]::Zero) -or ((FindWin $third "Volta is already running") -ne [IntPtr]::Zero) } 25
-Check $dialog "a hung Volta: the next start shows «Volta уже запущена, но не отвечает» ($(TreeTitles $third))"
+Check $dialog "a hung Volta: the next start shows «Volta уже запущена, но не отвечает»"
 Start-Sleep -Seconds 1
 Shot "real-hung-dialog"
 StopTree $third
@@ -386,12 +375,11 @@ Shot "real-installer-update-ru"
 Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
 $ui = Start-Process -FilePath (Join-Path $dir "Uninstall Volta.exe") -ArgumentList @("--uninstall", "--lang", "en", "--log", (Quote (Join-Path $Work "ui.log"))) -PassThru
 Start-Sleep -Seconds 6
-Check ([W]::Find($ui.Id, "Uninstall Volta") -ne [IntPtr]::Zero) "the uninstaller window opens ($([W]::Titles($ui.Id)))"
+Check ([W]::Find($ui.Id, "Uninstall Volta") -ne [IntPtr]::Zero) "the uninstaller window opens"
 Shot "real-uninstaller-en"
 Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 
-Copy-Item $appLog (Join-Path $Shots "volta.log") -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- 6. uninstall, keeping the data
 
@@ -405,7 +393,7 @@ function Cleaned($what) {
     Check (-not (Test-Path "HKCU:\Software\Classes\volta")) "${what}: volta:// removed"
     Check ($null -eq (Get-ItemProperty $runKey -Name Volta -ErrorAction SilentlyContinue)) "${what}: autostart removed"
     $gone = WaitFor { -not (Test-Path $dir) } 15
-    Check $gone "${what}: install folder removed ($(if (Test-Path $dir) { (Get-ChildItem -Recurse $dir | Select-Object -First 5 -ExpandProperty FullName) -join ', ' }))"
+    Check $gone "${what}: install folder removed"
 }
 
 $quiet = (Get-ItemProperty $uninstallKey).QuietUninstallString
@@ -432,14 +420,12 @@ Check ($code -eq 0) "uninstall with data removal (exit $code)"
 Cleaned "uninstall --remove-data"
 Check (-not (Test-Path $data)) "%APPDATA%\Volta removed when asked"
 
-# ---------------------------------------------------------------- logs
+# ---------------------------------------------------------------- summary
 
 ProxyBack "the uninstallers"
-Step "logs"
+Step "summary"
 
-Write-Host "---- setup.log"
-if (Test-Path $setupLog) { Get-Content $setupLog -Encoding utf8 }
-Copy-Item $setupLog (Join-Path $Shots "setup.log") -ErrorAction SilentlyContinue
+Set-Content -Path (Join-Path $Work "installer-summary.txt") -Value "failed=$([int]$failed)" -Encoding utf8
 if ($failed -gt 0) { Write-Host "$failed check(s) failed"; exit 1 }
 Write-Host "ALL INSTALLER CHECKS PASSED"
 exit 0

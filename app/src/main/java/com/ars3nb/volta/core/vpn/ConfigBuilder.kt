@@ -7,6 +7,7 @@ import com.ars3nb.volta.core.helper.ProxyHelper
 import com.ars3nb.volta.core.openflux.OpenFluxRunner
 import com.ars3nb.volta.core.parser.ConfigParser
 import com.ars3nb.volta.core.routing.GeoNames
+import com.ars3nb.volta.core.routing.RoutePolicy
 import com.ars3nb.volta.core.routing.RoutingEngine
 import com.ars3nb.volta.data.model.AdBlockMode
 import com.ars3nb.volta.data.model.ProtocolType
@@ -167,14 +168,15 @@ object ConfigBuilder {
             emptyList()
         }
         val useServerRouting = serverRules.isNotEmpty()
-        val rules = if (useServerRouting) {
+        val merged = if (useServerRouting) {
             serverRules.map { it.copy(source = "provider") }
         } else {
             resolveRules(server, profile, providerRoutingJson)
-        }.let { list -> if (geo == null) list else list.map(geo::rewrite) }
-            // After the rewrite: the filters always use the bundled geosite.dat, which is
-            // known to carry their lists; a subscription's own file may not.
-            .let { list -> filterRules(adBlock, blockTorrents) + list }
+        }
+        val plan = RoutePolicy.plan(merged, adBlock)
+        // Only profile rules use subscription geodata. The filters require bundled lists.
+        val rules = filterRules(adBlock, blockTorrents, plan.exceptions) +
+            if (geo == null) plan.rules else plan.rules.map(geo::rewrite)
         val domainStrategy = if (useServerRouting) {
             serverRouting?.get("domainStrategy")?.takeIf { it.isJsonPrimitive }?.asString
         } else {
@@ -200,7 +202,7 @@ object ConfigBuilder {
         }
         root.add("routing", routing)
 
-        if (dnsInCore) root.add("dns", buildDns(profile, adBlock))
+        if (dnsInCore) root.add("dns", buildDns(profile, adBlock, plan.exceptions))
 
         if (enableStats) {
             root.add("stats", JsonObject())
@@ -932,8 +934,7 @@ object ConfigBuilder {
     }
 
     /**
-     * App-wide filters, ahead of every profile rule so no profile can undo them. All of
-     * them send to the `block` (blackhole) outbound, which every config has.
+     * App-wide filters. Only an explicit local exception can precede the ad filter.
      *
      * Ads: AdGuard DNS alone is not enough. Whatever finds an address without asking
      * the core (a browser's own secure DNS, Private DNS set to a named provider, an app
@@ -959,15 +960,11 @@ object ConfigBuilder {
      * The geosite names come from the bundled geosite.dat; CI runs every built config
      * through `xray run -test` against that file, so a list it lacks fails the build.
      */
-    private fun filterRules(adBlock: AdBlockMode, blockTorrents: Boolean): List<RoutingRuleDto> = buildList {
-        if (adBlock != AdBlockMode.OFF) {
-            add(
-                filterRule(
-                    "ads and trackers",
-                    domains = listOf("geosite:category-ads-all") + AdBlockLists.domainsFor(adBlock)
-                )
-            )
-        }
+    private fun filterRules(adBlock: AdBlockMode, blockTorrents: Boolean, exceptions: List<String>): List<RoutingRuleDto> = buildList {
+        val ads = if (adBlock != AdBlockMode.OFF) filterRule(
+            "ads and trackers", domains = listOf("geosite:category-ads-all") + AdBlockLists.domainsFor(adBlock)
+        ) else null
+        if (ads != null && exceptions.isEmpty()) add(ads)
         if (adBlock == AdBlockMode.FAMILY) {
             // Family DNS hides adult sites only from lookups the core answers.
             add(filterRule("adult sites", domains = listOf("geosite:category-porn")))
@@ -975,6 +972,10 @@ object ConfigBuilder {
         if (blockTorrents) {
             add(filterRule("torrents", protocol = listOf("bittorrent")))
             add(filterRule("torrent trackers", domains = listOf("geosite:category-public-tracker")))
+        }
+        if (ads != null && exceptions.isNotEmpty()) {
+            add(filterRule("ad exceptions", domains = exceptions).copy(outbound = RouteOutbound.PROXY))
+            add(ads)
         }
     }
 
@@ -993,7 +994,7 @@ object ConfigBuilder {
         sortOrder = Int.MIN_VALUE
     )
 
-    private fun buildDns(profile: RoutingProfileEntity?, adBlock: AdBlockMode): JsonObject {
+    private fun buildDns(profile: RoutingProfileEntity?, adBlock: AdBlockMode, exceptions: List<String>): JsonObject {
         val dns = JsonObject()
         // Happ DnsHosts: fixed answers the provider wants for its own domains.
         profile?.dnsHostsJson?.takeIf { it.isNotBlank() }?.let { hosts ->
@@ -1009,7 +1010,9 @@ object ConfigBuilder {
         AdBlockLists.domainsFor(adBlock).takeIf { it.isNotEmpty() }?.let { blocked ->
             val hosts = dns.getAsJsonObject("hosts") ?: JsonObject().also { dns.add("hosts", it) }
             blocked.forEach { name ->
-                if (!hosts.has(name)) hosts.add(name, jsonArray("0.0.0.0", "::"))
+                if (!hosts.has(name) && exceptions.none { RoutePolicy.matches(name, it.removePrefix("full:")) == true }) {
+                    hosts.add(name, jsonArray("0.0.0.0", "::"))
+                }
             }
         }
         dns.addProperty("queryStrategy", "UseIP")
@@ -1019,6 +1022,16 @@ object ConfigBuilder {
         // just as annoying. The system resolver stays as a last resort.
         if (adBlock != AdBlockMode.OFF) {
             servers.add(adBlock.dohUrl)
+            if (exceptions.isNotEmpty()) {
+                // Exact hosts only. Tunnel this DoH query even with a direct catch-all profile.
+                dns.addProperty("disableFallbackIfMatch", true)
+                servers.add(JsonObject().apply {
+                    addProperty("address", "https://1.1.1.1/dns-query")
+                    addProperty("tag", EXIT_CHECK_TAG)
+                    addProperty("skipFallback", true)
+                    add("domains", jsonArray(*exceptions.toTypedArray()))
+                })
+            }
             servers.add("localhost")
             dns.add("servers", servers)
             return dns

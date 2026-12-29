@@ -30,17 +30,15 @@ object SubscriptionScope {
     }
 
     /**
-     * Keep the library fallback for a missing group or a vanished subscription. A selected
-     * subscription containing only provider balancers requires an explicit user choice.
+     * Only [effective] can lift a subscription limit. An empty group or a refresh must
+     * not expose nodes outside that subscription, even temporarily.
      * A null scope asks about available groups; it never enables a provider balancer.
      */
     fun pool(servers: List<ServerEntity>, subscriptionId: Long?, scope: BalancerScope?): List<ServerEntity> {
-        val eligible = servers.filter(ServerClassifier::isAutoCandidate)
-        if (subscriptionId == null) return eligible
-        val mine = eligible.filter { it.subscriptionId == subscriptionId }
-        if (mine.isEmpty()) {
-            return if (servers.any { it.subscriptionId == subscriptionId }) emptyList() else eligible
+        val eligible = servers.filter {
+            (subscriptionId == null || it.subscriptionId == subscriptionId) && ServerClassifier.isAutoCandidate(it)
         }
-        return if (scope != null && AutoBalancer.poolFor(mine, scope).isEmpty()) eligible else mine
+        if (scope != null && AutoBalancer.poolFor(eligible, scope).isEmpty()) return emptyList()
+        return eligible
     }
 }

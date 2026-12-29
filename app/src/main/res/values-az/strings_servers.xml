@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">Əvvəlcə sürətlilər</string>
     <string name="servers_sort_name">Ada görə</string>
     <string name="servers_sort_subscription">Abunəyə görə</string>
+    <string name="servers_sort_stability">Əvvəlcə ən sabitlər</string>
+    <string name="servers_filter_ai">Süni intellekt etiketli</string>
+    <string name="servers_filter_no_ai">Süni intellekt etiketsiz</string>
+    <string name="servers_filter_gaming">Oyunlar</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">Protokol</string>
+    <string name="servers_filter_transport">Nəqliyyat</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">Server əməliyyatları</string>

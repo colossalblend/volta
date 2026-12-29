@@ -35,18 +35,15 @@ class SubscriptionScopeTest {
     }
 
     @Test
-    fun noLimitIsTheWholeLibrary() {
-        assertEquals(library, SubscriptionScope.pool(library, null, BalancerScope.ALL))
+    fun unlimitedAutoStillExcludesProviderBalancers() {
+        assertEquals(library.take(5), SubscriptionScope.pool(library, null, BalancerScope.ALL))
     }
 
     @Test
-    fun aSubscriptionWithNothingForTheGroupDoesNotLeaveTheTunnelWithNothing() {
-        // Auto LTE limited to a subscription without LTE servers: the whole library.
-        assertEquals(library, SubscriptionScope.pool(library, 20, BalancerScope.BYPASS))
-        // Only provider balancers, which no auto group uses: the same.
-        assertEquals(library, SubscriptionScope.pool(library, 30, BalancerScope.ALL))
-        // Emptied by a refresh: the same.
-        assertEquals(library, SubscriptionScope.pool(library, 99, BalancerScope.ALL))
+    fun emptyGroupsNeverBorrowAnotherSubscriptionsServers() {
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 20, BalancerScope.BYPASS))
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 30, BalancerScope.ALL))
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 99, BalancerScope.ALL))
     }
 
     @Test

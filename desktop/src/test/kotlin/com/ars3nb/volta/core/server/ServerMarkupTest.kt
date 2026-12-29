@@ -10,6 +10,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerMarkupTest {
+    @Test
+    fun prefixRequiresPairedBracketsAndKeepsTheOriginalLabel() {
+        assertNull(ServerMarkup.prefixRole("[A) East"))
+        assertEquals(ServerMarkup.Prefixed(ServerRole.NORMAL, "East (AI)"),
+            ServerMarkup.prefixRole("\u00a0【Wi‑Fi】 — East (AI)"))
+        assertEquals(ServerRole.AUTO, ServerMarkup.prefixRole("[URL-Test] East")?.role)
+    }
+
+    @Test
+    fun onlyWinningPositionsCompleteAGroup() {
+        val types = ServerMarkup.parseServerTypes("home:1 - 3;lte:2;auto:4;bad_auto:5")
+        assertEquals(mapOf(1 to ServerRole.NORMAL, 2 to ServerRole.NORMAL, 3 to ServerRole.NORMAL,
+            4 to ServerRole.AUTO), types.roles)
+        assertEquals(setOf(ServerRole.NORMAL, ServerRole.AUTO), types.explicit)
+    }
+
 
     private fun server(remark: String, n: Int = 0) = ServerEntity(
         remark = remark,

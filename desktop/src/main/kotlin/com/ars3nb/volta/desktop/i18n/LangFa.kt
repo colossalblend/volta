@@ -247,7 +247,7 @@ object LangFa : Strings {
     override val failoverTitle: String = "تعویض سرور هنگام قطعی"
     override val failoverHint: String = "اگر سرور دیگر پاسخ ندهد، Volta به سرور دیگری می‌رود."
     override val systemProxyTitle: String = "پراکسی سیستمی ویندوز"
-    override val systemProxyHint: String = "مرورگرها و بیشتر برنامه‌ها از طریق VPN می‌روند. اگر می‌خواهید برنامه‌ها را دستی به پراکسی هدایت کنید، خاموشش کنید."
+    override val systemProxyHint: String = "فقط روی برنامه‌هایی اثر دارد که از تنظیمات پراکسی ویندوز استفاده می‌کنند. برای تنظیم جداگانهٔ هر برنامه، آن را خاموش کنید."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "پراکسی Volta: HTTP 127.0.0.1:$http و SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "ویندوز"
     override val autostartTitle: String = "اجرا همراه با ویندوز"
@@ -298,7 +298,7 @@ object LangFa : Strings {
     override val trayConnect: String = "اتصال"
     override val trayDisconnect: String = "قطع اتصال"
     override val trayExit: String = "خروج"
-    override val trayTooltipOn: (String) -> String = { "Volta — محافظت‌شده: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — متصل: $it" }
     override val trayTooltipOff: String = "Volta — خاموش"
     override val byteUnits: List<String> = listOf("بایت", "KB", "MB", "GB", "TB")
     override val perSecond: String = "/s"

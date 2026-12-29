@@ -247,7 +247,7 @@ object LangTr : Strings {
     override val failoverTitle: String = "Kopmada sunucu değiştir"
     override val failoverHint: String = "Sunucu yanıt vermeyi keserse Volta başka birine geçer."
     override val systemProxyTitle: String = "Windows sistem proxy'si"
-    override val systemProxyHint: String = "Tarayıcılar ve çoğu program VPN üzerinden gider. Programları proxy'ye elle yönlendirmek istiyorsanız kapatın."
+    override val systemProxyHint: String = "Yalnızca Windows proxy ayarlarını kullanan uygulamaları etkiler. Her uygulamayı ayrı ayarlamak için kapatın."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Volta proxy'si: HTTP 127.0.0.1:$http ve SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "Windows ile başlat"
@@ -298,7 +298,7 @@ object LangTr : Strings {
     override val trayConnect: String = "Bağlan"
     override val trayDisconnect: String = "Bağlantıyı kes"
     override val trayExit: String = "Çıkış"
-    override val trayTooltipOn: (String) -> String = { "Volta — korunuyor: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — Bağlandı: $it" }
     override val trayTooltipOff: String = "Volta — kapalı"
     override val byteUnits: List<String> = listOf("B", "KB", "MB", "GB", "TB")
     override val perSecond: String = "/sn"

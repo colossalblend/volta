@@ -40,7 +40,7 @@
     <string name="d_howToPick">كيف يُختار الخادم</string>
     <string name="d_autoConnectHint">تشغيل VPN بمجرد فتح Volta.</string>
     <string name="d_systemProxyTitle">وكيل نظام ويندوز</string>
-    <string name="d_systemProxyHint">تمر المتصفحات ومعظم التطبيقات عبر VPN. أوقفه لتوجيه التطبيقات إلى الوكيل يدويًا.</string>
+    <string name="d_systemProxyHint">ينطبق فقط على التطبيقات التي تستخدم إعدادات وكيل Windows. أوقفه لضبط كل تطبيق على حدة.</string>
     <string name="d_localPortsLine">وكيل Volta: HTTP 127.0.0.1:%1$s وSOCKS5 127.0.0.1:%2$s</string>
     <string name="d_autostartTitle">التشغيل مع ويندوز</string>
     <string name="d_autostartHint">يُفتح Volta مصغّرًا في شريط المهام عند تسجيل الدخول.</string>
@@ -54,6 +54,6 @@
     <string name="d_dataFolderHint">الاشتراكات والإعدادات وسجل النواة</string>
     <string name="d_trayOpen">فتح Volta</string>
     <string name="d_trayExit">خروج</string>
-    <string name="d_trayTooltipOn">Volta — محمي: %1$s</string>
+    <string name="d_trayTooltipOn">Volta — متصل: %1$s</string>
     <string name="d_trayTooltipOff">Volta — متوقف</string>
 </resources>

@@ -29,13 +29,17 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +51,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ars3nb.volta.core.gemini.GeminiChecks
+import com.ars3nb.volta.core.gemini.GeminiAccess
+import com.ars3nb.volta.core.gemini.GeminiPath
 import com.ars3nb.volta.core.gemini.GeminiProbe
 import com.ars3nb.volta.core.gemini.GeminiReason
 import com.ars3nb.volta.core.gemini.GeminiResult
@@ -112,7 +118,7 @@ private fun homeVerdict(status: GeminiStatus): String = stringResource(
 @Composable
 private fun reasonText(result: GeminiResult): String? = when (result.reason) {
     GeminiReason.NETWORK, GeminiReason.TIMEOUT -> stringResource(R.string.gemini_reason_no_answer)
-    GeminiReason.CAPTCHA, GeminiReason.FORBIDDEN -> stringResource(R.string.gemini_reason_blocked)
+    GeminiReason.FORBIDDEN -> stringResource(R.string.gemini_reason_blocked)
     GeminiReason.CONSENT -> stringResource(R.string.gemini_reason_consent)
     GeminiReason.HTTP_ERROR -> stringResource(R.string.gemini_reason_http, result.httpCode)
     GeminiReason.UNRECOGNIZED -> stringResource(R.string.gemini_reason_unrecognized)
@@ -171,7 +177,11 @@ private fun GeminiPill(shown: GeminiShown, home: Boolean, modifier: Modifier = M
             }
         } else {
             val region = regionText(result)
-            val words = if (home) homeVerdict(result.status) else verdict(result.status)
+            val words = when (result.reason) {
+                GeminiReason.STALE -> stringResource(R.string.gemini_stale)
+                GeminiReason.SIGN_IN, GeminiReason.CAPTCHA, GeminiReason.CONSENT -> stringResource(R.string.gemini_challenge)
+                else -> if (home) homeVerdict(result.status) else verdict(result.status)
+            }
             StatusPill(
                 text = if (region != null && result.status != GeminiStatus.BLOCKED_OR_ERROR) "$words · $region" else words,
                 color = geminiColor(result.status),
@@ -191,11 +201,16 @@ private fun GeminiPill(shown: GeminiShown, home: Boolean, modifier: Modifier = M
 fun GeminiMenuRow(server: ServerEntity, gemini: GeminiChecks, route: GeminiProbe.Route) {
     val results by gemini.results.collectAsState()
     val running by gemini.running.collectAsState()
-    if (route == GeminiProbe.Route.NONE) return
+    val access by gemini.access.collectAsState()
+    if (route == GeminiProbe.Route.NONE) {
+        DirectComparison(gemini, access, running)
+        return
+    }
 
     val result = results[server.id]
     val busy = server.id in running
-    val canCheck = route != GeminiProbe.Route.ONLY_WHEN_CONNECTED
+    val canCheck = access != null && (access?.serverId == server.id ||
+        (access?.serverId == null && route == GeminiProbe.Route.OWN_CORE))
     val scheme = MaterialTheme.colorScheme
     val ink = if (canCheck) scheme.onSurface else scheme.onSurfaceVariant
     val still = rememberReducedMotion()
@@ -206,14 +221,19 @@ fun GeminiMenuRow(server: ServerEntity, gemini: GeminiChecks, route: GeminiProbe
             title = stringResource(R.string.gemini_check_action),
             subtitle = stringResource(if (canCheck) R.string.gemini_check_action_text else R.string.gemini_reason_needs_connection),
             ink = ink,
-            enabled = canCheck && !busy,
+            enabled = canCheck && running.isEmpty(),
             onClick = { gemini.check(server.id) }
         )
         AnimatedVisibility(visible = busy || result != null, enter = arrive(still), exit = leave(still)) {
             Column(Modifier.padding(start = 52.dp, end = 12.dp, bottom = 8.dp)) {
                 GeminiPill(GeminiShown(result, busy), home = false)
                 if (!busy && result != null) {
-                    val detail = listOfNotNull(reasonText(result), checkedAt(result.checkedAt))
+                    val path = when (result.path) {
+                        GeminiPath.TUNNEL -> stringResource(R.string.gemini_path_tunnel)
+                        GeminiPath.OWN_CORE -> stringResource(R.string.gemini_path_core)
+                        else -> null
+                    }
+                    val detail = listOfNotNull(path, checkedAt(result.checkedAt), reasonText(result))
                     if (detail.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
                         Hint(detail.joinToString(" · "))
@@ -221,7 +241,29 @@ fun GeminiMenuRow(server: ServerEntity, gemini: GeminiChecks, route: GeminiProbe
                 }
             }
         }
+        DirectComparison(gemini, access, running)
     }
+}
+
+@Composable
+private fun DirectComparison(gemini: GeminiChecks, access: GeminiAccess?, running: Set<Long>) {
+    if (access == null || !access.canCompare) return
+    val pending = remember { mutableStateOf<GeminiAccess?>(null) }
+    val result by gemini.directResult.collectAsState()
+    val title = stringResource(R.string.gemini_direct)
+    Column(Modifier.padding(start = 52.dp, end = 12.dp)) {
+        TextButton(onClick = { pending.value = access }, enabled = running.isEmpty()) { Text(title) }
+        if (0L in running || result != null) {
+            GeminiPill(GeminiShown(result, 0L in running), home = false)
+            if (running.isEmpty()) result?.let { checkedAt(it.checkedAt)?.let { time -> Hint(time) } }
+        }
+    }
+    if (pending.value === access) AlertDialog(
+        onDismissRequest = { pending.value = null },
+        title = { Text(title) }, text = { Text(stringResource(R.string.gemini_direct_warning)) },
+        confirmButton = { TextButton(onClick = { pending.value = null; gemini.checkDirect(access) }) { Text(title) } },
+        dismissButton = { TextButton(onClick = { pending.value = null }) { Text(stringResource(R.string.routing_cancel)) } }
+    )
 }
 
 /**

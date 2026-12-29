@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">بلا رسوم متحركة، للحواسيب الأبطأ</string>
     <string name="desktop_traffic_tap_hint">انقر على عمود أو اسحب الفأرة فوقها لرؤية يوم؛ تنتقل مفاتيح الأسهم بين الأيام</string>
+    <string name="desktop_scale">تكبير النافذة</string>
+    <string name="desktop_keys">التكبير: Ctrl +/− · إعادة الضبط: Ctrl+0 · الصفحات: Ctrl+1–6 أو Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">وضع الوكيل الحالي يختلف عن اختيارك. راجع إعدادات وكيل Windows.</string>
+    <string name="gemini_stale">انتهت صلاحية الفحص</string>
+    <string name="gemini_unconfirmed">غير مؤكد</string>
+    <string name="gemini_unchecked">لم يتم الفحص</string>
+    <string name="gemini_challenge">يلزم تسجيل الدخول أو التحقق</string>
+    <string name="gemini_path_tunnel">عبر اتصال VPN النشط</string>
+    <string name="gemini_path_core">عبر هذا الخادم</string>
+    <string name="gemini_direct">الفحص دون VPN</string>
+    <string name="gemini_direct_warning">سترى Google عنوان IP العام الخاص بك. هل تريد فحص صفحة Gemini دون VPN؟</string>
+    <string name="routing_ad_exception">السماح بالإعلانات عبر VPN</string>
+    <string name="routing_preview_partial">لا يمكن لهذه المعاينة تقييم جميع القواعد.</string>
+    <string name="routing_rule_conflict">تنطبق عدة قواعد. تعتمد النتيجة على أولويتها.</string>
 </resources>

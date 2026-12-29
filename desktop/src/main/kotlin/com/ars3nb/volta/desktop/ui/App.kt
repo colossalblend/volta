@@ -2,7 +2,6 @@ package com.ars3nb.volta.desktop.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,8 +12,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,20 +56,36 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ars3nb.volta.data.model.VpnConnectionState
@@ -81,6 +100,9 @@ import com.ars3nb.volta.desktop.VoltaController
 import com.ars3nb.volta.desktop.VoltaUiState
 import com.ars3nb.volta.desktop.i18n.Lang
 import com.ars3nb.volta.desktop.i18n.Strings
+import com.ars3nb.volta.desktop.i18n.stringResource
+import com.ars3nb.volta.desktop.ui.components.LocalContentMaxWidth
+import com.ars3nb.volta.desktop.ui.components.focusOutline
 import com.ars3nb.volta.desktop.ui.screens.HomeActions
 import com.ars3nb.volta.desktop.ui.screens.HomeScreen
 import com.ars3nb.volta.desktop.ui.screens.ImportScreen
@@ -114,7 +136,29 @@ class AppViewState {
     var page by mutableStateOf(Page.HOME)
     val servers = ServersViewState()
     val import = ImportViewState()
+    var zoom by mutableStateOf(100)
+        private set
+
+    fun setScale(percent: Int) { zoom = percent.coerceIn(80, 150) }
+
+    internal fun shortcut(key: Key, ctrl: Boolean, shift: Boolean = false, alt: Boolean = false): Boolean {
+        if (!ctrl || alt) return false
+        when {
+            key == Key.Tab -> {
+                val index = RAIL.indexOfFirst { it.page == page }
+                page = RAIL[(index + if (shift) RAIL.lastIndex else 1) % RAIL.size].page
+            }
+            key == Key.Equals || key == Key.Plus || key == Key.NumPadAdd -> setScale(zoom + 10)
+            shift -> return false
+            key == Key.Minus || key == Key.NumPadSubtract -> setScale(zoom - 10)
+            key == Key.Zero || key == Key.NumPad0 -> setScale(100)
+            else -> page = RAIL.getOrNull(PAGE_KEYS.indexOf(key))?.page ?: return false
+        }
+        return true
+    }
 }
+
+private val PAGE_KEYS = listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six)
 
 /**
  * The whole window: Volta's look in the theme the user picked, a navigation rail where
@@ -128,7 +172,16 @@ fun VoltaDesktopApp(
     bridge: DesktopBridge
 ) {
     val lang = Lang.resolve(state.settings.language)
-    val strings = lang.strings
+    // A proxy connection says nothing about apps that ignore Windows' proxy settings.
+    val strings = remember(lang) {
+        object : Strings by lang.strings {
+            override val stateConnected = Res.string(R.string.vpn_connected, tag = lang.tag)
+        }
+    }
+    val density = LocalDensity.current
+    val scaled = remember(density, view.zoom) { Density(density.density * view.zoom / 100f, density.fontScale) }
+    val pages = rememberSaveableStateHolder()
+    val tabs = remember { RAIL.associate { it.page to FocusRequester() } }
     val snackbar = remember { SnackbarHostState() }
     val update by controller.updater.state.collectAsState()
     val openFlux by OpenFluxRunner.status.collectAsState()
@@ -143,6 +196,7 @@ fun VoltaDesktopApp(
         CompositionLocalProvider(
             LocalStrings provides strings,
             LocalLang provides lang,
+            LocalDensity provides scaled,
             LocalLayoutDirection provides if (lang.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
             LocalScrollbarStyle provides ScrollbarStyle(
                 minimalHeight = 32.dp,
@@ -156,11 +210,21 @@ fun VoltaDesktopApp(
             // The page colour as a Surface, so text without a colour of its own takes the
             // page's ink (Scaffold does this on Android).
             Surface(color = scheme.background, contentColor = scheme.onBackground, modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown || e.isMetaPressed) return@onPreviewKeyEvent false
+                view.shortcut(e.key, e.isCtrlPressed, e.isShiftPressed, e.isAltPressed)
+            }) {
+            LaunchedEffect(view.page) { tabs.getValue(view.page).requestFocus() }
+            val wide = maxWidth >= 1120.dp
+            val narrow = maxWidth < 860.dp
             Row(Modifier.fillMaxSize()) {
                 NavRail(
                     current = view.page,
-                    vpnState = state.vpnState,
+                    state = state,
                     strings = strings,
+                    tabs = tabs,
+                    wide = wide,
+                    narrow = narrow,
                     onSelect = { view.page = it }
                 )
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -169,6 +233,7 @@ fun VoltaDesktopApp(
                         transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.98f)) togetherWith fadeOut(tween(140)) },
                         label = "page"
                     ) { page ->
+                        pages.SaveableStateProvider(page.name) {
                         when (page) {
                             Page.HOME -> HomeScreen(
                                 state,
@@ -188,11 +253,13 @@ fun VoltaDesktopApp(
                                 openFlux = openFlux,
                                 gemini = controller.gemini
                             )
-                            Page.SERVERS -> ServersScreen(
-                                state, controller, view.servers,
-                                onOpenImport = { view.page = Page.ADD },
-                                copyToClipboard = bridge::writeClipboard
-                            )
+                            Page.SERVERS -> CompositionLocalProvider(LocalContentMaxWidth provides 1200.dp) {
+                                ServersScreen(
+                                    state, controller, view.servers,
+                                    onOpenImport = { view.page = Page.ADD },
+                                    copyToClipboard = bridge::writeClipboard
+                                )
+                            }
                             Page.SUBSCRIPTIONS -> SubscriptionsScreen(
                                 state, controller,
                                 onOpenImport = { view.page = Page.ADD },
@@ -212,12 +279,15 @@ fun VoltaDesktopApp(
                                 openUrl = bridge::openUrl,
                                 openFolder = bridge::openFolder,
                                 bridge = bridge,
-                                update = update
+                                update = update,
+                                view = view
                             )
+                        }
                         }
                     }
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
                 }
+            }
             }
             }
         }
@@ -236,98 +306,98 @@ private val RAIL = listOf(
     RailItem(Page.SETTINGS, { it.navSettings }, Icons.Outlined.Settings, Icons.Rounded.Settings)
 )
 
-private val RAIL_WIDTH = 92.dp
-private val ITEM_HEIGHT = 68.dp
-private val PILL_WIDTH = 58.dp
-
-/**
- * The Android tab bar turned on its side: one copper pill sits behind the chosen page's
- * icon and slides to the next one, stretching a little on the way; the icon fills in as
- * the pill arrives. At the foot, the connection state as a dot of patina or copper.
- */
+/** A scrollable rail keeps every destination reachable on a short or magnified display. */
 @Composable
-private fun NavRail(current: Page, vpnState: VpnConnectionState, strings: Strings, onSelect: (Page) -> Unit) {
+private fun NavRail(
+    current: Page,
+    state: VoltaUiState,
+    strings: Strings,
+    tabs: Map<Page, FocusRequester>,
+    wide: Boolean,
+    narrow: Boolean,
+    onSelect: (Page) -> Unit
+) {
     val scheme = MaterialTheme.colorScheme
     val palette = VoltaTheme.palette
-    val index = RAIL.indexOfFirst { it.page == current }.coerceAtLeast(0)
-    Surface(color = scheme.surface, modifier = Modifier.width(RAIL_WIDTH).fillMaxHeight()) {
+    val width = when { wide -> 200.dp; narrow -> 80.dp; else -> 100.dp }
+    Surface(color = scheme.surface, modifier = Modifier.width(width).fillMaxHeight()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(18.dp))
-            VoltaMark(Modifier.size(40.dp))
-            Spacer(Modifier.height(22.dp))
-            Box(Modifier.fillMaxWidth().height(ITEM_HEIGHT * RAIL.size)) {
-                val target = ITEM_HEIGHT * index
-                val y by animateDpAsState(target, Motion.slide(), label = "railPill")
-                val stretch = ((target - y).value.let { if (it < 0) -it else it } * 0.35f).coerceAtMost(22f).dp
-                Box(
-                    Modifier
-                        .offset(x = (RAIL_WIDTH - PILL_WIDTH) / 2, y = y + 8.dp - stretch / 2)
-                        .width(PILL_WIDTH)
-                        .height(32.dp + stretch)
-                        .clip(CircleShape)
-                        .background(scheme.primary.copy(alpha = 0.16f))
-                )
-                Column {
-                    RAIL.forEachIndexed { i, item ->
-                        val chosen = i == index
-                        val tint by animateColorAsState(if (chosen) scheme.primary else scheme.onSurfaceVariant, label = "railTint")
-                        val pop by animateFloatAsState(if (chosen) 1f else 0f, Motion.press(), label = "railPop")
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(RAIL_WIDTH)
-                                .height(ITEM_HEIGHT)
-                                .selectable(
-                                    selected = chosen,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Tab
-                                ) { onSelect(item.page) }
-                        ) {
-                            Spacer(Modifier.height(12.dp))
-                            Icon(
-                                if (chosen) item.chosenIcon else item.icon,
-                                contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(24.dp).graphicsLayer {
-                                    val sc = 1f + 0.1f * pop * (1f - pop) * 4f
-                                    scaleX = sc
-                                    scaleY = sc
-                                }
-                            )
-                            Spacer(Modifier.height(9.dp))
-                            Text(
-                                item.label(strings),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (chosen) scheme.onSurface else scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(4.dp).selectableGroup(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                VoltaMark(Modifier.padding(vertical = if (narrow) 4.dp else 12.dp).size(if (narrow) 32.dp else 40.dp))
+                RAIL.forEachIndexed { i, item ->
+                    val chosen = item.page == current
+                    val tint by animateColorAsState(if (chosen) scheme.primary else scheme.onSurfaceVariant, label = "railTint")
+                    val pop by animateFloatAsState(if (chosen) 1f else 0f, Motion.press(), label = "railPop")
+                    val shape = RoundedCornerShape(16.dp)
+                    val tab = Modifier.fillMaxWidth().heightIn(min = if (wide) 48.dp else 60.dp)
+                        .clip(shape).background(if (chosen) scheme.primary.copy(alpha = 0.14f) else Color.Transparent)
+                        .focusRequester(tabs.getValue(item.page)).focusOutline(shape)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || e.isShiftPressed)
+                                return@onPreviewKeyEvent false
+                            val next = when (e.key) {
+                                Key.DirectionUp -> (i + RAIL.lastIndex) % RAIL.size
+                                Key.DirectionDown -> (i + 1) % RAIL.size
+                                Key.MoveHome -> 0
+                                Key.MoveEnd -> RAIL.lastIndex
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            tabs.getValue(RAIL[next].page).requestFocus()
+                            true
+                        }
+                        .selectable(selected = chosen, role = Role.Tab, onClick = { onSelect(item.page) })
+                    val icon: @Composable () -> Unit = {
+                        Icon(
+                            if (chosen) item.chosenIcon else item.icon, null, tint = tint,
+                            modifier = Modifier.size(24.dp).graphicsLayer {
+                                val sc = 1f + 0.1f * pop * (1f - pop) * 4f
+                                scaleX = sc
+                                scaleY = sc
+                            }
+                        )
+                    }
+                    val ink = if (chosen) scheme.onSurface else scheme.onSurfaceVariant
+                    if (wide) {
+                        Row(tab.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            icon()
+                            Text(item.label(strings), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = ink)
+                            Text("Ctrl+${i + 1}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        }
+                    } else {
+                        Column(tab.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            icon()
+                            Spacer(Modifier.height(4.dp))
+                            Text(item.label(strings), style = MaterialTheme.typography.labelSmall, color = ink, textAlign = TextAlign.Center)
                         }
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            val (dot, label) = when (vpnState) {
-                VpnConnectionState.CONNECTED -> palette.good to strings.stateConnected
+            val (dot, label) = when (state.vpnState) {
+                VpnConnectionState.CONNECTED -> when {
+                    state.runtime.internet.blocksConnect -> palette.poor to stringResource(R.string.network_none_title)
+                    state.runtime.switching != null || state.phase != com.ars3nb.volta.desktop.ConnectPhase.IDLE ->
+                        palette.fair to stringResource(R.string.home_state_switching)
+                    else -> scheme.primary to strings.stateConnected
+                }
                 VpnConnectionState.CONNECTING -> palette.fair to strings.stateConnecting
                 VpnConnectionState.DISCONNECTING -> palette.fair to strings.stateDisconnecting
                 VpnConnectionState.ERROR -> palette.poor to strings.stateError
                 VpnConnectionState.DISCONNECTED -> scheme.onSurfaceVariant.copy(alpha = 0.5f) to strings.stateOff
             }
             val dotColor by animateColorAsState(dot, label = "railDot")
+            Spacer(Modifier.height(8.dp))
             Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
             Spacer(Modifier.height(6.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 6.dp)
+                modifier = Modifier.padding(horizontal = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }
             )
             Spacer(Modifier.height(18.dp))
         }

@@ -37,6 +37,10 @@ func probe(up upstream, target string, timeout time.Duration) (int64, error) {
 		return 0, fmt.Errorf("сервер не ответил: %w", err)
 	}
 	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 ||
+		(resp.Request.URL.Path == "/generate_204" && resp.StatusCode != http.StatusNoContent) {
+		return 0, fmt.Errorf("unexpected probe status: %d", resp.StatusCode)
+	}
 	ms := time.Since(start).Milliseconds()
 	if ms < 1 {
 		ms = 1

@@ -22,7 +22,8 @@ permissions:
 
 env:
   # libXray release (CalVer); it pins the Xray-core release of the same date.
-  LIBXRAY_VERSION: v26.10.31
+  LIBXRAY_VERSION: v26.12.22
+  GO_VERSION: '1.27.5'
 
 jobs:
   ipa:
@@ -71,18 +72,18 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ios/Frameworks
-          key: libxray-${{ env.LIBXRAY_VERSION }}-${{ hashFiles('ios/scripts/build-libxray.sh') }}
+          key: libxray-${{ env.LIBXRAY_VERSION }}-${{ env.GO_VERSION }}-${{ hashFiles('ios/scripts/build-libxray.sh') }}
 
       - uses: actions/setup-go@v6
         if: steps.libxray.outputs.cache-hit != 'true'
         with:
-          go-version: stable
+          go-version: ${{ env.GO_VERSION }}
           cache: false
 
       - name: Build LibXray
         if: steps.libxray.outputs.cache-hit != 'true'
         env:
-          GOTOOLCHAIN: auto
+          GOTOOLCHAIN: local
         run: bash ios/scripts/build-libxray.sh "$LIBXRAY_VERSION" ios/Frameworks
 
       - name: Save LibXray
@@ -90,7 +91,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ios/Frameworks
-          key: libxray-${{ env.LIBXRAY_VERSION }}-${{ hashFiles('ios/scripts/build-libxray.sh') }}
+          key: libxray-${{ env.LIBXRAY_VERSION }}-${{ env.GO_VERSION }}-${{ hashFiles('ios/scripts/build-libxray.sh') }}
 
       # Link parsing, subscriptions, server groups, countries and the Xray configs Volta
       # builds, as a Swift package on the Mac itself: no simulator needed.

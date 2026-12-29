@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">Animatsiyasiz — kuchsiz kompyuterlar uchun</string>
     <string name="desktop_traffic_tap_hint">Kunni koʻrish uchun ustunchaga bosing yoki sichqoncha bilan ular boʻylab suring; strelka tugmalari kunlarni almashtiradi</string>
+    <string name="desktop_scale">Oyna masshtabi</string>
+    <string name="desktop_keys">Masshtab: Ctrl +/− · Tiklash: Ctrl+0 · Sahifalar: Ctrl+1–6 yoki Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">Joriy proksi rejimi tanlanganidan farq qiladi. Windows proksi sozlamalarini tekshiring.</string>
+    <string name="gemini_stale">Tekshiruv muddati tugagan</string>
+    <string name="gemini_unconfirmed">Tasdiqlanmagan</string>
+    <string name="gemini_unchecked">Tekshirilmagan</string>
+    <string name="gemini_challenge">Tizimga kirish yoki tasdiqlash kerak</string>
+    <string name="gemini_path_tunnel">Faol VPN orqali</string>
+    <string name="gemini_path_core">Shu server orqali</string>
+    <string name="gemini_direct">VPNsiz tekshirish</string>
+    <string name="gemini_direct_warning">Google ochiq IP manzilingizni ko‘radi. Gemini sahifasi VPNsiz tekshirilsinmi?</string>
+    <string name="routing_ad_exception">VPN orqali reklamaga ruxsat berish</string>
+    <string name="routing_preview_partial">Dastlabki tekshiruv barcha qoidalarni hisobga olmaydi.</string>
+    <string name="routing_rule_conflict">Bir nechta qoida mos keladi. Natija ularning ustuvorligiga bog‘liq.</string>
 </resources>

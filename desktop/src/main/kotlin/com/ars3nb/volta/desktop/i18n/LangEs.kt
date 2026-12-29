@@ -250,7 +250,7 @@ object LangEs : Strings {
     override val failoverTitle: String = "Cambiar de servidor si se corta"
     override val failoverHint: String = "Si el servidor deja de responder, Volta pasa a otro."
     override val systemProxyTitle: String = "Proxy del sistema de Windows"
-    override val systemProxyHint: String = "Los navegadores y la mayoría de apps irán por la VPN. Desactívalo si prefieres dirigir las apps al proxy a mano."
+    override val systemProxyHint: String = "Solo afecta a las aplicaciones que usan la configuración de proxy de Windows. Desactívalo para configurar cada aplicación por separado."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Proxy de Volta: HTTP 127.0.0.1:$http y SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "Iniciar con Windows"
@@ -301,7 +301,7 @@ object LangEs : Strings {
     override val trayConnect: String = "Conectar"
     override val trayDisconnect: String = "Desconectar"
     override val trayExit: String = "Salir"
-    override val trayTooltipOn: (String) -> String = { "Volta — protegido: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — Conectado: $it" }
     override val trayTooltipOff: String = "Volta — apagado"
     override val byteUnits: List<String> = listOf("B", "KB", "MB", "GB", "TB")
     override val perSecond: String = "/s"

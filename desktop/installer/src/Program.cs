@@ -30,8 +30,7 @@ namespace Volta.Setup
         {
             var opt = Options.Parse(argv);
             Log.Init(opt.LogFile);
-            Log.Line("Volta Setup " + Payload.SetupVersion + " started: " + string.Join(" ", argv) +
-                     " (exe " + Assembly.GetExecutingAssembly().Location + ", user " + Environment.UserName + ")");
+            Log.Line("Volta Setup " + Payload.SetupVersion + " started; silent=" + opt.Silent + ", uninstall=" + opt.Uninstall);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Line("unhandled: " + e.ExceptionObject);
             try
             {

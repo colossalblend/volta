@@ -247,7 +247,7 @@ object LangUz : Strings {
     override val failoverTitle: String = "Uzilganda serverni almashtirish"
     override val failoverHint: String = "Server javob bermay qolsa, Volta boshqasiga o‘tadi."
     override val systemProxyTitle: String = "Windows tizim proksisi"
-    override val systemProxyHint: String = "Brauzerlar va ko‘p dasturlar VPN orqali ishlaydi. Dasturlarni proksiga qo‘lda yo‘naltirmoqchi bo‘lsangiz, o‘chiring."
+    override val systemProxyHint: String = "Faqat Windows proksi sozlamalaridan foydalanadigan dasturlarga ta’sir qiladi. Har bir dasturni alohida sozlash uchun o‘chiring."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Volta proksisi: HTTP 127.0.0.1:$http va SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "Windows bilan birga ishga tushirish"
@@ -298,7 +298,7 @@ object LangUz : Strings {
     override val trayConnect: String = "Ulash"
     override val trayDisconnect: String = "Uzish"
     override val trayExit: String = "Chiqish"
-    override val trayTooltipOn: (String) -> String = { "Volta — himoyalangan: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — Ulangan: $it" }
     override val trayTooltipOff: String = "Volta — o‘chiq"
     override val byteUnits: List<String> = listOf("B", "KB", "MB", "GB", "TB")
     override val perSecond: String = "/s"

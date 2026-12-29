@@ -40,7 +40,7 @@
     <string name="d_howToPick">Comment choisir un serveur</string>
     <string name="d_autoConnectHint">Activer le VPN dès l’ouverture de Volta.</string>
     <string name="d_systemProxyTitle">Proxy système de Windows</string>
-    <string name="d_systemProxyHint">Les navigateurs et la plupart des applications passent par le VPN. Désactivez-le pour diriger les applications vers le proxy à la main.</string>
+    <string name="d_systemProxyHint">Seules les applications qui utilisent les paramètres de proxy Windows sont concernées. Désactivez cette option pour configurer chaque application séparément.</string>
     <string name="d_localPortsLine">Proxy de Volta : HTTP 127.0.0.1:%1$s et SOCKS5 127.0.0.1:%2$s</string>
     <string name="d_autostartTitle">Démarrer avec Windows</string>
     <string name="d_autostartHint">Volta s’ouvre réduit dans la zone de notification à la connexion.</string>
@@ -54,6 +54,6 @@
     <string name="d_dataFolderHint">Abonnements, réglages et journal du cœur</string>
     <string name="d_trayOpen">Ouvrir Volta</string>
     <string name="d_trayExit">Quitter</string>
-    <string name="d_trayTooltipOn">Volta — protégé : %1$s</string>
+    <string name="d_trayTooltipOn">Volta — Connecté : %1$s</string>
     <string name="d_trayTooltipOff">Volta — désactivé</string>
 </resources>

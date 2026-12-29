@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">关闭所有动画，适合性能较弱的电脑</string>
     <string name="desktop_traffic_tap_hint">点击柱条或用鼠标在上面拖动，查看某一天；方向键可逐日切换</string>
+    <string name="desktop_scale">窗口缩放</string>
+    <string name="desktop_keys">缩放：Ctrl +/− · 重置：Ctrl+0 · 切换页面：Ctrl+1–6 或 Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">当前代理模式与选择的模式不同。请检查 Windows 代理设置。</string>
+    <string name="gemini_stale">检测结果已过期</string>
+    <string name="gemini_unconfirmed">未确认</string>
+    <string name="gemini_unchecked">未检测</string>
+    <string name="gemini_challenge">需要登录或验证</string>
+    <string name="gemini_path_tunnel">通过当前 VPN</string>
+    <string name="gemini_path_core">通过此服务器</string>
+    <string name="gemini_direct">不使用 VPN 检测</string>
+    <string name="gemini_direct_warning">Google 将看到你的公网 IP 地址。要在不使用 VPN 的情况下检测 Gemini 页面吗？</string>
+    <string name="routing_ad_exception">允许广告通过 VPN</string>
+    <string name="routing_preview_partial">此预览无法评估所有规则。</string>
+    <string name="routing_rule_conflict">匹配多条规则。结果取决于规则的优先级。</string>
 </resources>

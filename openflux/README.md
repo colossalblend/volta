@@ -42,4 +42,9 @@ as usual and OpenFlux servers say they are not part of the build.
 OpenFlux and `voltaflux` are licensed under the GNU GPL v3.0 or later. The helper is a
 separate program that Volta starts and talks to over a socket and a pipe.
 
-To try a newer OpenFlux, put its commit into `VERSION`.
+Keep `VERSION` at `edcf77a1848a72370cfba9f346d3b897b61e7e7d` until the prompt
+bridge is migrated. In [v0.17.1](https://github.com/p1neappleXpress/OpenFlux/blob/f492a1a33b7581ad8f88118f97e0b866adda3cdc/mobile/prompt.go),
+`PendingCaptcha*`, `SubmitCaptchaCookies`, `SubmitCaptchaData` and `CancelCaptcha`
+became `PendingPrompt*`, `SubmitPromptCookies`, `SubmitPromptData` and `CancelPrompt`.
+Changing only the commit would break `voltaflux`. Check the URL, HTML, retry and
+cancel flows on both platforms before switching, including node setup prompts.

@@ -176,18 +176,48 @@ object Presets {
         var text = raw.trim().lowercase()
         if (text.isEmpty()) return null
         if (text.startsWith("geoip:")) return Entry.Ip(text)
-        if (text.startsWith("geosite:") || text.startsWith("domain:") ||
-            text.startsWith("full:") || text.startsWith("regexp:") || text.startsWith("keyword:")
-        ) return Entry.Domain(text)
-        val ipv4 = Regex("""^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$""")
-        val ipv6 = Regex("""^[0-9a-f]*:[0-9a-f]*:[0-9a-f:]*(/\d{1,3})?$""")
-        if (ipv4.matches(text) || ipv6.matches(text)) return Entry.Ip(text)
+        if (text.startsWith("geosite:") || text.startsWith("regexp:") || text.startsWith("keyword:")) return Entry.Domain(text)
+        val explicit = text.startsWith("domain:") || text.startsWith("full:")
+        if (explicit) text = text.substringAfter(':')
+        if (text.matches(Regex("[0-9a-f:.]+/\\d+"))) {
+            val ip = address(text.substringBefore('/')) ?: return null
+            val prefix = text.substringAfter('/').toIntOrNull() ?: return null
+            return Entry.Ip(text).takeIf { prefix in 0..ip.size * 8 && !explicit }
+        }
         text = text.substringAfter("://").substringBefore('/').substringBefore('?')
-            .substringBefore('#').substringAfter('@').removePrefix("*.").removePrefix(".")
-        text = text.substringBefore(':')
-        if (ipv4.matches(text)) return Entry.Ip(text)
-        if (!text.contains('.')) return null
-        return Entry.Domain("domain:$text")
+            .substringBefore('#').substringAfterLast('@').removePrefix("*.").removePrefix(".")
+        if (text.startsWith('[')) {
+            if (!text.matches(Regex("\\[[0-9a-f:.]+](?::\\d+)?"))) return null
+            text = text.substringAfter('[').substringBefore(']')
+        } else if (text.count { it == ':' } == 1) {
+            if ((text.substringAfter(':').toIntOrNull() ?: return null) !in 1..65535) return null
+            text = text.substringBefore(':')
+        }
+        if (':' in text || text.all { it.isDigit() || it == '.' }) {
+            return Entry.Ip(text).takeIf { !explicit && address(text) != null }
+        }
+        val host = try {
+            java.net.IDN.toASCII(text, java.net.IDN.USE_STD3_ASCII_RULES).removeSuffix(".").lowercase()
+        } catch (_: IllegalArgumentException) { return null }
+        if (host.length !in 1..253 || (!explicit && '.' !in host) || host.split('.').any { it.isEmpty() }) return null
+        return Entry.Domain(if (raw.trim().startsWith("full:", true)) "full:$host" else "domain:$host")
+    }
+
+    /** Literal addresses only. Never hand a preview string to a resolver. */
+    internal fun address(text: String): ByteArray? {
+        if (':' !in text) {
+            val fields = text.split('.')
+            if (fields.size != 4) return null
+            return fields.map {
+                if (it.length !in 1..3 || it.any { c -> c !in '0'..'9' } || it.toInt() > 255) return null
+                it.toInt().toByte()
+            }.toByteArray()
+        }
+        if (text.length > 45 || text.any { it !in "0123456789abcdefABCDEF:." }) return null
+        return try {
+            java.net.URI("http://[$text]/").let { java.net.InetAddress.getByName(text).address }
+        } catch (_: java.net.URISyntaxException) { null }
+        catch (_: java.net.UnknownHostException) { null }
     }
 
     sealed interface Entry {

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="routing_include_empty">Перед подключением выберите хотя бы одно установленное приложение.</string>
+    <string name="routing_bypass_filters">Для приложений вне VPN его фильтры не действуют.</string>
+    <string name="routing_ad_exception">Разрешить рекламу через VPN</string>
+    <string name="routing_preview_partial">Не все правила можно учесть при предварительной проверке.</string>
+    <string name="routing_rule_conflict">Подходит несколько правил. Результат зависит от их приоритета.</string>
     <string name="routing_title">Маршруты</string>
     <string name="routing_new_profile">Новый профиль</string>
     <string name="routing_filters">Фильтры</string>
@@ -17,6 +22,13 @@
     <string name="routing_delete_text">Подписки, которые его использовали, перейдут на профиль по умолчанию.</string>
     <string name="routing_delete">Удалить</string>
     <string name="routing_cancel">Отмена</string>
+    <string name="routing_geo_last_download">Последняя загрузка GeoIP / GeoSite: %1$s</string>
+    <string name="routing_geo_rollback">Вернуть предыдущие базы GeoIP / GeoSite</string>
+    <string name="routing_geo_confirm">Восстановить предыдущую локальную версию для профиля «%1$s»? Изменятся только файлы GeoIP и GeoSite этой подписки. Серверы и правила останутся прежними.</string>
+    <string name="routing_geo_working">Восстанавливаю локальные базы…</string>
+    <string name="routing_geo_restored">Локальные базы восстановлены. Примените изменения маршрутов или переподключитесь.</string>
+    <string name="routing_geo_unavailable">Восстановить базы не удалось. Возможно, нет пригодной предыдущей копии.</string>
+    <string name="routing_geo_unknown">Не удалось подтвердить результат восстановления.</string>
     <string name="routing_pending">Изменения заработают после переподключения</string>
     <string name="routing_apply">Применить</string>
     <string name="routing_active_now">Работает сейчас</string>

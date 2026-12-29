@@ -247,7 +247,7 @@ object LangKk : Strings {
     override val failoverTitle: String = "Үзілгенде серверді ауыстыру"
     override val failoverHint: String = "Сервер жауап бермей қалса, Volta басқасына ауысады."
     override val systemProxyTitle: String = "Windows жүйелік проксиі"
-    override val systemProxyHint: String = "Браузерлер мен көп бағдарлама VPN арқылы жүреді. Бағдарламаларды проксиге қолмен бағыттағыңыз келсе, өшіріңіз."
+    override val systemProxyHint: String = "Тек Windows прокси параметрлерін пайдаланатын бағдарламаларға әсер етеді. Әр бағдарламаны бөлек баптау үшін өшіріңіз."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Volta проксиі: HTTP 127.0.0.1:$http және SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "Windows-пен бірге іске қосу"
@@ -298,7 +298,7 @@ object LangKk : Strings {
     override val trayConnect: String = "Қосу"
     override val trayDisconnect: String = "Ажырату"
     override val trayExit: String = "Шығу"
-    override val trayTooltipOn: (String) -> String = { "Volta — қорғалған: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — Қосылды: $it" }
     override val trayTooltipOff: String = "Volta — өшірулі"
     override val byteUnits: List<String> = listOf("Б", "КБ", "МБ", "ГБ", "ТБ")
     override val perSecond: String = "/с"

@@ -13,6 +13,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoltaRepositoryWindowTest {
+    @Test fun directComparisonRequiresAnIdleDisconnectedOwner() {
+        val idle = RepositoryStamp(1, RepositoryRoute(2, "net"), VpnConnectionState.DISCONNECTED, 7, 0)
+        assertTrue(idle.canCompareDirect(busy = false, unrestricted = true))
+        for (state in VpnConnectionState.entries.filter { it != VpnConnectionState.DISCONNECTED }) {
+            assertFalse(idle.copy(state = state).canCompareDirect(false, true))
+        }
+        assertFalse(idle.canCompareDirect(true, true))
+        assertFalse(idle.canCompareDirect(false, false))
+        assertFalse(idle.copy(since = 1).canCompareDirect(false, true))
+        assertFalse(idle.copy(route = RepositoryRoute(2, null)).canCompareDirect(false, true))
+    }
+
     private val sample = NetworkProbe.Outcome(NetworkRegime.OPEN, emptyList(), 2, 3, 0, 3, 1000L)
     private val route = RepositoryRoute(1, "A")
     private val memo = RepositoryMemo(route, sample)

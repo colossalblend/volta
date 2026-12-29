@@ -55,12 +55,15 @@ class Tunnel(
      * new ports, starts the core and waits for it. Throws [StartException] with the
      * core's own last words when it doesn't come up.
      */
+    @Synchronized
     fun start(
         preferredSocks: Int,
         preferredHttp: Int,
         buildConfig: (LocalPorts) -> String,
-        onExit: (Int) -> Unit
+        onExit: (Int) -> Unit,
+        ensureCurrent: () -> Unit = {}
     ): LocalPorts {
+        ensureCurrent()
         stop(restoreProxy = false)
         val ports = choosePorts(preferredSocks, preferredHttp)
         val config = buildConfig(ports)
@@ -70,6 +73,7 @@ class Tunnel(
         file.writeText(config)
         if (paths.coreLog.length() > 2L * 1024 * 1024) paths.coreLog.delete()
         runCatching { paths.logDir.mkdirs(); paths.coreLog.appendText("\n---- ${java.time.LocalDateTime.now()}\n") }
+        ensureCurrent()
         stopping = false
         val p = try {
             core.start(file, paths.coreLog)
@@ -86,7 +90,8 @@ class Tunnel(
         process = p
         this.ports = ports
         p.onExit().thenAccept { gone ->
-            if (process === gone) {
+            synchronized(this) {
+                if (process !== gone) return@synchronized
                 process = null
                 this.ports = null
                 if (!stopping) {
@@ -111,18 +116,21 @@ class Tunnel(
         buildConfig: (LocalPorts) -> String,
         onExit: (Int) -> Unit,
         fallbackSocks: Int,
-        fallbackHttp: Int
+        fallbackHttp: Int,
+        ensureCurrent: () -> Unit = {}
     ): LocalPorts {
         val old = ports
-        return start(old?.socks ?: fallbackSocks, old?.http ?: fallbackHttp, buildConfig, onExit)
+        return start(old?.socks ?: fallbackSocks, old?.http ?: fallbackHttp, buildConfig, onExit, ensureCurrent)
     }
 
     /** Points Windows at the tunnel. */
+    @Synchronized
     fun applySystemProxy(bypass: List<String> = emptyList()): Boolean {
         val p = ports ?: return false
         return systemProxy.apply(p.http, bypass)
     }
 
+    @Synchronized
     fun stop(restoreProxy: Boolean = true) {
         stopping = true
         if (restoreProxy) systemProxy.restore()
@@ -144,7 +152,7 @@ class Tunnel(
      */
     fun check(timeoutMs: Int = 8_000): Boolean {
         val p = ports ?: return false
-        return CHECK_URLS.any { url -> answers(p.exitCheck, url, timeoutMs) }
+        return CHECK_URLS.any { url -> ports === p && answers(p.exitCheck, url, timeoutMs) } && ports === p && isRunning
     }
 
     /**
@@ -164,7 +172,7 @@ class Tunnel(
             verdict.complete(false)
         }
         return try {
-            verdict.await()
+            verdict.await() && ports === p && isRunning
         } finally {
             // The calls still waiting are left to their own timeouts, not waited for.
             race.cancel()
@@ -178,8 +186,9 @@ class Tunnel(
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
             c.instanceFollowRedirects = false
+            c.useCaches = false
             c.setRequestProperty("Connection", "close")
-            c.responseCode in 200..399
+            validResponse(c.responseCode)
         } finally {
             c.disconnect()
         }
@@ -196,6 +205,8 @@ class Tunnel(
     }
 
     companion object {
+        internal fun validResponse(code: Int) = code == 204
+
         val CHECK_URLS = listOf(
             "https://www.gstatic.com/generate_204",
             "https://cp.cloudflare.com/generate_204"

@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">اول سریع‌ترها</string>
     <string name="servers_sort_name">بر اساس نام</string>
     <string name="servers_sort_subscription">بر اساس اشتراک</string>
+    <string name="servers_sort_stability">پایدارترین‌ها در ابتدا</string>
+    <string name="servers_filter_ai">با برچسب هوش مصنوعی</string>
+    <string name="servers_filter_no_ai">بدون برچسب هوش مصنوعی</string>
+    <string name="servers_filter_gaming">بازی</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">پروتکل</string>
+    <string name="servers_filter_transport">انتقال</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">کارهای سرور</string>

@@ -3,4 +3,7 @@
 <resources>
     <string name="desktop_lite_mode_hint">No animations at all — for slower computers</string>
     <string name="desktop_traffic_tap_hint">Click a bar or drag along them to see a day; the arrow keys step through the days</string>
+    <string name="desktop_scale">Window zoom</string>
+    <string name="desktop_keys">Zoom: Ctrl +/− · Reset: Ctrl+0 · Pages: Ctrl+1–6 or Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">The current proxy mode differs from your selection. Check Windows proxy settings.</string>
 </resources>

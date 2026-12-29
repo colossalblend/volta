@@ -244,7 +244,7 @@ object LangZh : Strings {
     override val failoverTitle: String = "断线时更换服务器"
     override val failoverHint: String = "服务器停止响应时，Volta 会换到另一台。"
     override val systemProxyTitle: String = "Windows 系统代理"
-    override val systemProxyHint: String = "浏览器和大多数程序将通过 VPN。如果想手动为程序设置代理，请关闭此项。"
+    override val systemProxyHint: String = "仅影响使用 Windows 代理设置的应用。关闭后可在各应用中单独设置代理。"
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Volta 代理：HTTP 127.0.0.1:$http 和 SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "随 Windows 启动"
@@ -295,7 +295,7 @@ object LangZh : Strings {
     override val trayConnect: String = "连接"
     override val trayDisconnect: String = "断开"
     override val trayExit: String = "退出"
-    override val trayTooltipOn: (String) -> String = { "Volta — 已保护：$it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — 已连接：$it" }
     override val trayTooltipOff: String = "Volta — 已关闭"
     override val byteUnits: List<String> = listOf("B", "KB", "MB", "GB", "TB")
     override val perSecond: String = "/s"

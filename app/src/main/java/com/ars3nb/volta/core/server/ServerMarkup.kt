@@ -41,7 +41,7 @@ object ServerMarkup {
      * bracket style providers tend to use. Only at the start: a tag in the middle of a
      * name is somebody's decoration, not markup.
      */
-    private val prefix = Regex("""^[\s\p{Z}]*(?:\[([^]]+)]|\(([^)]+)\)|【([^】]+)】|\{([^}]+)})[\s\p{Z}]*[\p{Pd}|·:•]?[\s\p{Z}]*""")
+    private val prefix = Regex("""^[\s\p{Z}]*(?:\[([^\]]+)\]|\(([^)]+)\)|【([^】]+)】|\{([^}]+)\})[\s\p{Z}]*[\p{Pd}|·:•]?[\s\p{Z}]*""")
     private val keyWord = Regex("""[\p{L}\p{N}\s\p{Z}\p{Pd}_]+""")
 
     fun prefixRole(remark: String): Prefixed? {

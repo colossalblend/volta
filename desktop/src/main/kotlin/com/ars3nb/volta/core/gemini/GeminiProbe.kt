@@ -1,6 +1,5 @@
 package com.ars3nb.volta.core.gemini
 
-import com.ars3nb.volta.core.vpn.CertPins
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.data.model.ProtocolType
 import com.ars3nb.volta.data.model.ServerEntity
@@ -15,9 +14,11 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -69,6 +70,7 @@ class GeminiProbe(private val core: XrayCore, private val workDir: File) {
             val adapted = WindowsCompat.adapt(server)
             return when {
                 liveServerId != null && liveServerId == server.id -> Route.TUNNEL
+                liveServerId != null -> Route.ONLY_WHEN_CONNECTED
                 ConfigBuilder.dialProblem(adapted) != null -> Route.NONE
                 needsHelper(adapted) -> Route.ONLY_WHEN_CONNECTED
                 !coreAvailable -> Route.NONE
@@ -83,6 +85,9 @@ class GeminiProbe(private val core: XrayCore, private val workDir: File) {
          */
         internal fun ownCoreConfig(probeConfig: String, socksPort: Int): String {
             val root = JsonParser.parseString(probeConfig).asJsonObject
+            val proxy = root.getAsJsonArray("outbounds").first().asJsonObject
+            require(proxy.get("tag").asString == ConfigBuilder.PROXY_TAG && proxy.get("protocol").asString != "freedom")
+            root.add("outbounds", JsonArray().apply { add(proxy) })
             root.add("inbounds", JsonArray().apply {
                 add(JsonObject().apply {
                     addProperty("tag", "gemini-check")
@@ -100,69 +105,69 @@ class GeminiProbe(private val core: XrayCore, private val workDir: File) {
 
         private const val START_TIMEOUT_MS = 6_000L
 
-        /** gemini.google.com through the SOCKS proxy on [port], read and judged. */
-        internal suspend fun fetch(port: Int, url: String = GeminiMarkers.URL, timeoutMs: Long = GeminiMarkers.TIMEOUT_MS): GeminiResult {
-            val socket = AtomicReference<Socket?>(null)
-            // A cancelled check lets go of its connection at once instead of waiting it out.
-            val closer = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { socket.get()?.close() } }
-            return try {
-                withContext(Dispatchers.IO) {
-                    // A browser keeps what a redirect sets; Google's hops may rely on it.
-                    // The consent answer comes first, so a European exit isn't stopped there.
-                    val cookies = mutableListOf(
-                        SocksHttp.Cookie(
-                            GeminiMarkers.CONSENT_COOKIE_NAME,
-                            GeminiMarkers.CONSENT_COOKIE_VALUE,
-                            GeminiMarkers.CONSENT_COOKIE_DOMAIN
-                        )
-                    )
-                    val response = SocksHttp.get(
-                        url = url,
-                        socksPort = port,
-                        headers = linkedMapOf(
-                            "User-Agent" to GeminiMarkers.USER_AGENT,
-                            "Accept" to GeminiMarkers.ACCEPT,
-                            "Accept-Language" to GeminiMarkers.ACCEPT_LANGUAGE
-                        ),
-                        cookies = cookies,
-                        timeoutMs = timeoutMs,
-                        bodyLimit = GeminiMarkers.BODY_LIMIT_BYTES,
-                        onSocket = socket
-                    )
-                    GeminiPage.evaluate(response.code, response.finalUrl, response.body)
+        private val headers = mapOf("User-Agent" to GeminiMarkers.USER_AGENT, "Accept" to GeminiMarkers.ACCEPT,
+            "Accept-Language" to GeminiMarkers.ACCEPT_LANGUAGE)
+
+        internal suspend fun fetch(port: Int, url: String = GeminiMarkers.URL,
+            timeoutMs: Long = GeminiMarkers.TIMEOUT_MS, guard: () -> Unit = {}): GeminiResult =
+            read { socket, active ->
+                SocksHttp.get(url, port, headers, timeoutMs, GeminiMarkers.BODY_LIMIT_BYTES, socket) { active(); guard() }
+            }
+
+        private suspend fun read(
+            get: (AtomicReference<Socket?>, () -> Unit) -> SocksHttp.Response
+        ): GeminiResult = withContext(Dispatchers.IO) {
+            suspendCancellableCoroutine { continuation ->
+                val socket = AtomicReference<Socket?>(null)
+                continuation.invokeOnCancellation { runCatching { socket.get()?.close() } }
+                try {
+                    val response = get(socket) { if (!continuation.isActive) throw CancellationException("Cancelled") }
+                    val result = GeminiPage.evaluate(response.code, response.finalUrl, response.body)
+                    continuation.resume(result.measured())
+                } catch (e: CancellationException) {
+                    continuation.resumeWithException(e)
+                } catch (e: Exception) {
+                    continuation.resume(GeminiPage.failed(timeout = SocksHttp.isTimeout(e)).measured())
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                GeminiPage.failed(timeout = SocksHttp.isTimeout(e))
-            } finally {
-                closer?.dispose()
             }
         }
+
+        private fun GeminiResult.measured() = copy(checkedAt = System.currentTimeMillis(), measuredAtMs = System.nanoTime() / 1_000_000L)
     }
 
-    /**
-     * The check for [server]. [liveServerId] is the server the tunnel runs on while
-     * connected, else null; [tunnelPort] the running tunnel's check port then. Never
-     * throws: a failure is a [GeminiStatus.BLOCKED_OR_ERROR].
-     */
-    suspend fun check(server: ServerEntity, liveServerId: Long?, tunnelPort: Int?): GeminiResult {
-        val now = System.currentTimeMillis()
-        val result = when (routeFor(server, liveServerId, core.isPresent)) {
-            Route.TUNNEL -> tunnelPort?.let { fetch(it) } ?: GeminiPage.failed(timeout = false)
-            Route.OWN_CORE -> throughOwnCore(server)
-            Route.ONLY_WHEN_CONNECTED ->
-                GeminiResult(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.NEEDS_CONNECTION)
-            Route.NONE -> GeminiResult(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CANNOT_DIAL)
+    internal suspend fun request(server: ServerEntity?, snapshot: GeminiAccess, guard: () -> Unit): GeminiResult {
+        guard()
+        if (server == null) {
+            if (!snapshot.canCompare) throw CancellationException("Direct comparison unavailable")
+            return read { socket, active -> SocksHttp.compare(headers, socket) { active(); guard() } }
         }
-        return result.copy(checkedAt = now)
+        return check(server, snapshot.serverId, snapshot.checkPort, guard)
     }
 
-    private suspend fun throughOwnCore(server: ServerEntity): GeminiResult = ownCore.withLock {
+    suspend fun check(server: ServerEntity, liveServerId: Long?, tunnelPort: Int?, guard: () -> Unit = {}): GeminiResult {
+        guard()
+        val result = try {
+            when (routeFor(server, liveServerId, core.isPresent)) {
+                Route.TUNNEL -> tunnelPort?.takeIf { it in 1..65535 }?.let { fetch(it, guard = guard) }
+                    ?: GeminiPage.failed(timeout = false)
+                Route.OWN_CORE -> throughOwnCore(server, guard)
+                Route.ONLY_WHEN_CONNECTED -> GeminiResult(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.NEEDS_CONNECTION)
+                Route.NONE -> GeminiResult(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CANNOT_DIAL)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            GeminiPage.failed(timeout = false)
+        }
+        guard()
+        return if (result.measuredAtMs == null) result.measured() else result
+    }
+
+    private suspend fun throughOwnCore(server: ServerEntity, guard: () -> Unit): GeminiResult = ownCore.withLock {
+        guard()
         val adapted = WindowsCompat.adapt(server)
-        val pinned = withContext(Dispatchers.IO) { runCatching { CertPins.apply(adapted) }.getOrDefault(adapted) }
-        val probe = runCatching { ConfigBuilder.buildProbe(pinned) }.getOrNull()
-            ?: return GeminiResult(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CANNOT_DIAL)
+        // Never open a separate, unproxied certificate-discovery connection.
+        val probe = ConfigBuilder.buildProbe(adapted)
         val port = runCatching { Ports.pickMany(1).single() }.getOrNull()
             ?: return GeminiPage.failed(timeout = false)
         val file = File(workDir, "gemini-${UUID.randomUUID()}.json")
@@ -173,11 +178,13 @@ class GeminiProbe(private val core: XrayCore, private val workDir: File) {
                 file.writeText(ownCoreConfig(probe, port))
                 val log = File(workDir, "gemini.log")
                 if (log.length() > 256 * 1024) log.delete()
-                process = runCatching { core.start(file, log) }.getOrNull()
+                guard()
+                process = core.start(file, log)
                 process != null && Ports.awaitListening(listOf(port), process, START_TIMEOUT_MS)
             }
-            if (!started) return GeminiPage.failed(timeout = false)
-            fetch(port)
+            guard()
+            if (!started) return GeminiPage.failed(timeout = false).measured()
+            fetch(port, guard = guard)
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 process?.let { p ->

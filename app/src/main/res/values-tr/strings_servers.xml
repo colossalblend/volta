@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">Önce hızlılar</string>
     <string name="servers_sort_name">Ada göre</string>
     <string name="servers_sort_subscription">Aboneliğe göre</string>
+    <string name="servers_sort_stability">Önce en kararlı olanlar</string>
+    <string name="servers_filter_ai">YZ etiketli</string>
+    <string name="servers_filter_no_ai">YZ etiketsiz</string>
+    <string name="servers_filter_gaming">Oyun</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">Protokol</string>
+    <string name="servers_filter_transport">Taşıma</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">Sunucu işlemleri</string>

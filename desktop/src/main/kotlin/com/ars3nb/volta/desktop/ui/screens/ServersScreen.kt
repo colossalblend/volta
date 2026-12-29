@@ -68,6 +68,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ars3nb.volta.core.ping.SweepBoard
 import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
+import com.ars3nb.volta.core.server.ServerPresentation
+import com.ars3nb.volta.core.gemini.GeminiChecks
+import com.ars3nb.volta.core.gemini.GeminiResult
+import com.ars3nb.volta.core.gemini.GeminiPath
+import com.ars3nb.volta.core.gemini.GeminiReason
+import com.ars3nb.volta.core.gemini.GeminiStatus
+import com.ars3nb.volta.data.model.ProtocolType
+import com.ars3nb.volta.data.model.ServersView
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ServerEntity
@@ -115,6 +133,7 @@ import kotlinx.coroutines.flow.map
  * (AppSettings.serversView), so they come back after a restart too.
  */
 class ServersViewState {
+    internal var filters by mutableStateOf(ServerFilters())
     val byCountryList = LazyListState()
     val flatList = LazyListState()
 }
@@ -148,12 +167,34 @@ fun ServersScreen(
         state.subscriptions.isEmpty() || (state.subscriptions.size > 1 && state.subscriptions.any { it.id == id })
     }
     val subsById = remember(state.subscriptions) { state.subscriptions.associateBy { it.id } }
-    val supported = remember(state.servers) {
-        state.servers.associate { it.id to ConfigBuilder.canDial(WindowsCompat.adapt(it)) }
+    var filters by view::filters
+    val shapes = remember(state.servers) { state.servers.map(::withoutMeasurements) }
+    var pending by remember(shapes, lang) { mutableStateOf<ServerIndex?>(null) }
+    LaunchedEffect(shapes, lang) {
+        pending = withContext(Dispatchers.Default) {
+            ServerIndex(shapes, lang.locale) { ensureActive(); ConfigBuilder.canDial(WindowsCompat.adapt(it)) }
+        }
+    }
+    val index = pending ?: run {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val supported = index.supported
+    val checks by controller.gemini.results.collectAsState()
+    val checking by controller.gemini.running.collectAsState()
+    val access by controller.gemini.access.collectAsState()
+    val verdicts = remember(checks, checking, access, index, filters.gemini) {
+        val elapsed = System.nanoTime() / 1_000_000L
+        checks.mapValues { (id, result) ->
+            val route = if (access?.serverId == null) GeminiPath.OWN_CORE else GeminiPath.TUNNEL
+            if (id in checking || access == null || route != result.path || (route == GeminiPath.TUNNEL && access?.serverId != id))
+                GeminiFilter.UNCONFIRMED else geminiFilter(result, elapsed)
+        }
     }
     val balancerCount = remember(state.servers) { state.servers.count { it.role == ServerRole.AUTO } }
     val hasLte = remember(state.servers) { state.servers.any { it.role == ServerRole.BYPASS_WHITELIST } }
-    val codeOf = remember(state.servers) { state.servers.associate { it.id to Countries.of(it.remark).code } }
+    val codeOf = remember(index) { index.countries.mapValues { it.value.code } }
+    val countryNames = remember(codeOf, lang) { codeOf.values.distinct().associateWith { countryName(it, lang, s) } }
     val hideBalancers = state.settings.hideBalancers
     var sortMenu by remember { mutableStateOf(false) }
     // Only whether a sweep runs: its progress is read by the strip and the rows alone, so
@@ -161,26 +202,11 @@ fun ServersScreen(
     val sweepRunning = remember(controller) { controller.sweep.map { it.running }.distinctUntilChanged() }
     val sweeping by sweepRunning.collectAsState(initial = controller.sweep.value.running)
     // How old the stored figures are is judged against the time the list last changed.
-    val now = remember(state.servers) { System.currentTimeMillis() }
-
-    val visible = remember(state.servers, pool, query, sort, favoritesOnly, supported, subscriptionFilter, hideBalancers, lang) {
-        state.servers
-            .filter { pool.matches(it.role) }
-            .filter { !(hideBalancers && pool != ServerPool.AUTO && it.role == ServerRole.AUTO) }
-            .filter { subscriptionFilter == null || it.subscriptionId == subscriptionFilter }
-            .filter { !favoritesOnly || it.isFavorite }
-            .filter {
-                matchesQuery(it, query, subsById[it.subscriptionId]?.name.orEmpty(), countryName(codeOf[it.id] ?: Countries.UNKNOWN_CODE, lang, s))
-            }
-            .sortedWith(
-                when (sort) {
-                    ServerSort.BEST -> compareBy<ServerEntity> { supported[it.id] == false }
-                        .thenBy { it.failStreak > 0 }
-                        .thenBy { measuredMs(it).let { ms -> if (ms < 0) Long.MAX_VALUE else ms } }
-                    ServerSort.NAME -> compareBy { it.remark.lowercase() }
-                    ServerSort.SUBSCRIPTION -> compareBy<ServerEntity> { it.subscriptionId ?: 0 }.thenBy { it.sortOrder }
-                }
-            )
+    val now = remember(state.servers, filters.order) { System.currentTimeMillis() }
+    val selection = saved.copy(query = query, subscriptionId = subscriptionFilter, openCountries = null)
+    val visible = remember(state.servers, selection, index, filters, hideBalancers, subsById, verdicts) {
+        index.visible(state.servers, selection, filters, hideBalancers, countryNames,
+            subsById.mapValues { it.value.name }, verdicts, now)
     }
     val countries = remember(visible, lang) {
         visible.groupBy { codeOf[it.id] ?: Countries.UNKNOWN_CODE }
@@ -215,7 +241,7 @@ fun ServersScreen(
         // «Проверить Gemini», its verdict shown in the menu (as in Android's sheet).
         add(
             ServerAction(Res.string(R.string.gemini_check_action), content = {
-                val route = remember(server, liveId) { controller.geminiRoute(server) }
+                val route = remember(server, liveId, access) { controller.geminiRoute(server) }
                 GeminiMenuRow(server, controller.gemini, route)
             })
         )
@@ -223,8 +249,12 @@ fun ServersScreen(
     }
 
     @Composable
-    fun row(server: ServerEntity, modifier: Modifier, inGroup: Boolean) {
+    fun row(server: ServerEntity, modifier: Modifier, inGroup: Boolean, wide: Boolean) {
         LiveServerRow(
+            wide = wide,
+            presentation = index.names.getValue(server.id),
+            confirmed = verdicts[server.id] == GeminiFilter.CONFIRMED,
+            expireAt = subsById[server.subscriptionId]?.expireAt ?: 0,
             sweep = controller.sweep,
             server = server,
             selected = state.selectedServer?.id == server.id,
@@ -242,6 +272,13 @@ fun ServersScreen(
     }
 
     // Kept in the page state: back from another page, the list is where it was.
+    BoxWithConstraints {
+    val wide = maxWidth >= 860.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    fun chooseSort(option: ServerSort) {
+        filters = filters.copy(order = null)
+        controller.updateServersView { it.copy(sort = option) }
+        sortMenu = false
+    }
     ScrollPage(state = if (byCountry) view.byCountryList else view.flatList) {
         item(key = "header") {
             PageHeader(s.navServers) {
@@ -268,13 +305,11 @@ fun ServersScreen(
                         ServerSort.entries.forEach { option ->
                             DropdownMenuItem(
                                 text = { Text(sortLabel(option, s)) },
-                                onClick = {
-                                    controller.updateServersView { it.copy(sort = option) }
-                                    sortMenu = false
-                                },
-                                trailingIcon = { if (sort == option) Icon(Icons.Rounded.Check, null) }
+                                onClick = { chooseSort(option) },
+                                trailingIcon = { if (filters.order == null && sort == option) Icon(Icons.Rounded.Check, null) }
                             )
                         }
+                        ExtraSort(filters) { filters = it; sortMenu = false }
                     }
                 }
             }
@@ -327,6 +362,7 @@ fun ServersScreen(
                 )
             }
         }
+        item(key = "filters") { FilterChips(index, countryNames, filters) { filters = it } }
         if (state.subscriptions.size > 1) {
             item(key = "subs") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -401,6 +437,14 @@ fun ServersScreen(
                 )
             }
         }
+        if (wide && visible.isNotEmpty()) item(key = "columns") {
+            Row(Modifier.fillMaxWidth().padding(start = 66.dp, end = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { chooseSort(ServerSort.NAME) }, modifier = Modifier.weight(1f)) { Text(s.name) }
+                Text(stringResource(R.string.servers_filter_protocol), Modifier.width(184.dp), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { chooseSort(ServerSort.SUBSCRIPTION) }, modifier = Modifier.width(190.dp)) { Text(s.subscription) }
+                TextButton(onClick = { chooseSort(ServerSort.BEST) }, modifier = Modifier.width(108.dp)) { Text(s.sortBest) }
+            }
+        }
         if (byCountry) {
             items(countries, key = { "country-${it.first}" }) { (code, name, servers) ->
                 val expanded = query.isNotBlank() || code in open
@@ -417,16 +461,17 @@ fun ServersScreen(
                     }
                 ) {
                     servers.forEach { server ->
-                        key(server.id) { row(server, Modifier, inGroup = true) }
+                        key(server.id) { row(server, Modifier, inGroup = true, wide = wide) }
                     }
                 }
             }
         } else {
             items(visible, key = { it.id }) { server ->
                 // The order changes once, when a sweep's results are in: rows glide there.
-                row(server, Modifier.animateItem(), inGroup = false)
+                row(server, Modifier.animateItem(), inGroup = false, wide = wide)
             }
         }
+    }
     }
 }
 
@@ -436,6 +481,10 @@ fun ServersScreen(
  */
 @Composable
 private fun LiveServerRow(
+    wide: Boolean,
+    presentation: ServerPresentation,
+    confirmed: Boolean,
+    expireAt: Long,
     sweep: StateFlow<SweepBoard>,
     server: ServerEntity,
     selected: Boolean,
@@ -451,6 +500,10 @@ private fun LiveServerRow(
     val cell = remember(sweep, server.id) { sweep.map { it.cell(server.id) }.distinctUntilChanged() }
     val live by cell.collectAsState(initial = sweep.value.cell(server.id))
     ServerRow(
+        wide = wide,
+        presentation = presentation,
+        geminiConfirmed = confirmed,
+        expireAt = expireAt,
         server = server,
         selected = selected,
         subscriptionName = subscriptionName,
@@ -571,13 +624,113 @@ private fun sortLabel(sort: ServerSort, s: Strings): String = when (sort) {
 /** The last measurement, falling back to the smoothed one; -1 when never measured. */
 private fun measuredMs(server: ServerEntity): Long = server.latencyMs.takeIf { it >= 0 } ?: server.ewmaMs
 
-private fun matchesQuery(server: ServerEntity, query: String, subName: String, countryName: String): Boolean {
-    if (query.isBlank()) return true
-    val q = query.trim().lowercase()
-    return server.remark.lowercase().contains(q) ||
-        countryName.lowercase().contains(q) ||
-        server.address.lowercase().contains(q) ||
-        server.protocol.label.lowercase().contains(q) ||
-        subName.lowercase().contains(q) ||
-        server.tags.lowercase().contains(q)
+internal fun withoutMeasurements(server: ServerEntity): ServerEntity = server.copy(
+    latencyMs = -1, ewmaMs = -1, failStreak = 0, lastPingAt = 0, isFavorite = false, isSelected = false
+)
+
+internal enum class ListOrder { AI, STABILITY }
+internal enum class GeminiFilter { CONFIRMED, UNCONFIRMED, UNCHECKED }
+
+internal fun geminiFilter(result: GeminiResult?, elapsed: Long): GeminiFilter = when {
+    result == null -> GeminiFilter.UNCHECKED
+    result.status == GeminiStatus.AVAILABLE && result.reason == GeminiReason.FLAG_ON && result.httpCode == 200 &&
+        (result.path == GeminiPath.TUNNEL || result.path == GeminiPath.OWN_CORE) &&
+        result.isFresh(elapsed, GeminiChecks.AUTO_FRESH_MS) -> GeminiFilter.CONFIRMED
+    else -> GeminiFilter.UNCONFIRMED
+}
+
+internal data class ServerFilters(
+    val ai: Boolean? = null, val gaming: Boolean = false, val gemini: GeminiFilter? = null,
+    val protocol: ProtocolType? = null, val transport: String? = null, val country: String? = null,
+    val order: ListOrder? = null
+)
+
+internal class ServerIndex(rows: List<ServerEntity>, locale: Locale = Locale.getDefault(), canDial: (ServerEntity) -> Boolean) {
+    val supported = rows.associate { it.id to canDial(it) }
+    val names = rows.associate { it.id to ServerNames.display(it, locale) }
+    val countries = rows.associate { it.id to Countries.of(it.remark) }
+    val protocols = rows.map { it.protocol }.distinct().sortedBy { it.label }
+    private val transports = names.mapValues { (_, name) ->
+        name.details.split(" · ").firstOrNull { it in transportNames }
+    }
+    val options = transports.values.filterNotNull().distinct().sorted()
+
+    fun visible(rows: List<ServerEntity>, view: ServersView, filters: ServerFilters, hideBalancers: Boolean,
+                countryNames: Map<String, String>, subNames: Map<Long, String>, gemini: Map<Long, GeminiFilter>,
+                now: Long): List<ServerEntity> {
+        val q = view.query.trim().lowercase()
+        val matched = rows.filter { row ->
+            val name = names.getValue(row.id)
+            val code = countries.getValue(row.id).code
+            view.pool.matches(row.role) && (!hideBalancers || view.pool == ServerPool.AUTO || row.role != ServerRole.AUTO) &&
+                (view.subscriptionId == null || view.subscriptionId == row.subscriptionId) && (!view.favoritesOnly || row.isFavorite) &&
+                (filters.ai == null || name.ai == filters.ai) && (!filters.gaming || name.gaming) &&
+                (filters.country == null || filters.country == code) && (filters.protocol == null || filters.protocol == row.protocol) &&
+                (filters.transport == null || filters.transport == transports[row.id]) &&
+                (filters.gemini == null || filters.gemini == (gemini[row.id] ?: GeminiFilter.UNCHECKED)) &&
+                (q.isEmpty() || q in name.search || row.address.contains(q, true) || row.tags.contains(q, true) ||
+                    countryNames[code].orEmpty().contains(q, true) || subNames[row.subscriptionId].orEmpty().contains(q, true))
+        }
+        val dialable = compareBy<ServerEntity> { supported[it.id] == false }
+        val order = when (filters.order) {
+            ListOrder.AI -> compareByDescending<ServerEntity> { names.getValue(it.id).ai }
+            ListOrder.STABILITY -> dialable.thenBy { it.failStreak }
+                .thenBy { measuredMs(it) < 0 || it.lastPingAt !in 1..now || SweepBoard.isStale(it.lastPingAt, now) }
+                .thenBy { it.ewmaMs.takeIf { ms -> ms >= 0 } ?: it.latencyMs.takeIf { ms -> ms >= 0 } ?: Long.MAX_VALUE }
+            null -> when (view.sort) {
+                ServerSort.BEST -> dialable.thenBy { it.failStreak > 0 }.thenBy { measuredMs(it).takeIf { ms -> ms >= 0 } ?: Long.MAX_VALUE }
+                ServerSort.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { row: ServerEntity -> names.getValue(row.id).title }
+                ServerSort.SUBSCRIPTION -> compareBy<ServerEntity> { it.subscriptionId ?: 0 }.thenBy { it.sortOrder }
+            }
+        }
+        return matched.sortedWith(order.thenBy { it.sortOrder }.thenBy { it.id })
+    }
+
+    private companion object {
+        val transportNames = setOf("TCP", "UDP", "gRPC", "WS", "XHTTP", "HTTPUpgrade", "mKCP", "QUIC")
+    }
+}
+
+@Composable
+private fun ExtraSort(filters: ServerFilters, change: (ServerFilters) -> Unit) {
+    for (order in ListOrder.entries) {
+        val label = if (order == ListOrder.AI) "↑ ${stringResource(R.string.servers_filter_ai)}"
+            else stringResource(R.string.servers_sort_stability)
+        DropdownMenuItem(text = { Text(label) }, onClick = { change(filters.copy(order = order)) },
+            trailingIcon = { if (filters.order == order) Icon(Icons.Rounded.Check, null) })
+    }
+}
+
+@Composable
+private fun FilterChips(index: ServerIndex, countries: Map<String, String>, f: ServerFilters, change: (ServerFilters) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (ai in listOf(true, false)) {
+            VoltaChip(stringResource(if (ai) R.string.servers_filter_ai else R.string.servers_filter_no_ai), f.ai == ai,
+                { change(f.copy(ai = ai.takeUnless { f.ai == it })) })
+        }
+        VoltaChip(stringResource(R.string.servers_filter_gaming), f.gaming, { change(f.copy(gaming = !f.gaming)) })
+        val labels = mapOf(GeminiFilter.CONFIRMED to stringResource(R.string.gemini_available),
+        GeminiFilter.UNCONFIRMED to stringResource(R.string.gemini_unconfirmed),
+        GeminiFilter.UNCHECKED to stringResource(R.string.gemini_unchecked))
+        FilterMenu(stringResource(R.string.servers_filter_gemini), f.gemini, labels) { change(f.copy(gemini = it)) }
+        FilterMenu(stringResource(R.string.servers_filter_protocol), f.protocol, index.protocols.associateWith { it.label }) { change(f.copy(protocol = it)) }
+        FilterMenu(stringResource(R.string.servers_filter_transport), f.transport, index.options.associateWith { it }) { change(f.copy(transport = it)) }
+        FilterMenu(stringResource(R.string.servers_view_countries), f.country, countries) { change(f.copy(country = it)) }
+    }
+}
+
+@Composable
+private fun <T : Any> FilterMenu(title: String, selected: T?, values: Map<T, String>, change: (T?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        VoltaChip(if (selected == null) title else "$title: ${values[selected] ?: selected}", selected != null,
+            { open = true }, icon = Icons.Rounded.ArrowDropDown)
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.servers_pool_all)) }, onClick = { change(null); open = false })
+            values.forEach { (key, label) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { change(key); open = false },
+                    trailingIcon = { if (key == selected) Icon(Icons.Rounded.Check, null) })
+            }
+        }
+    }
 }

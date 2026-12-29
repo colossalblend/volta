@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">Animasyon yok — yavaş bilgisayarlar için</string>
     <string name="desktop_traffic_tap_hint">Bir günü görmek için çubuğa tıklayın veya fareyle üzerinde sürükleyin; ok tuşları günler arasında gezinir</string>
+    <string name="desktop_scale">Pencere ölçeği</string>
+    <string name="desktop_keys">Ölçek: Ctrl +/− · Sıfırla: Ctrl+0 · Sayfalar: Ctrl+1–6 veya Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">Etkin proxy modu seçilenden farklı. Windows proxy ayarlarını kontrol edin.</string>
+    <string name="gemini_stale">Kontrolün süresi doldu</string>
+    <string name="gemini_unconfirmed">Doğrulanmadı</string>
+    <string name="gemini_unchecked">Kontrol edilmedi</string>
+    <string name="gemini_challenge">Oturum açma veya doğrulama gerekiyor</string>
+    <string name="gemini_path_tunnel">Etkin VPN üzerinden</string>
+    <string name="gemini_path_core">Bu sunucu üzerinden</string>
+    <string name="gemini_direct">VPN olmadan kontrol et</string>
+    <string name="gemini_direct_warning">Google genel IP adresinizi görecek. Gemini sayfası VPN olmadan kontrol edilsin mi?</string>
+    <string name="routing_ad_exception">VPN üzerinden reklamlara izin ver</string>
+    <string name="routing_preview_partial">Önizlemede tüm kurallar değerlendirilemez.</string>
+    <string name="routing_rule_conflict">Birden fazla kural eşleşiyor. Sonucu kuralların önceliği belirler.</string>
 </resources>

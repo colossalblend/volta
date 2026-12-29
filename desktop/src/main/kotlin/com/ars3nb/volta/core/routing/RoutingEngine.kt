@@ -156,14 +156,17 @@ object RoutingEngine {
         }
         val builtin = profileRules.filter { it.source == "builtin" }
 
-        val seen = mutableSetOf<String>()
+        val seen = mutableSetOf<RoutingRuleDto>()
         val merged = mutableListOf<RoutingRuleDto>()
-        (userRules + provider + builtin).forEach { r ->
-            if (!r.enabled) return@forEach
-            val key = listOf(
-                r.outbound, r.domains.sorted(), r.ips.sorted(), r.ports, r.sourcePorts,
-                r.network, r.protocol.sorted(), r.inboundTags.sorted(), r.users.sorted(), r.attributes
-            ).joinToString("|")
+        (userRules + provider + builtin).forEach { raw ->
+            if (!raw.enabled) return@forEach
+            val r = raw.copy(domains = raw.domains.distinct(), ips = raw.ips.distinct())
+            if (r.domains.isEmpty() && r.ips.isEmpty() && !RoutePolicy.hasConditions(r)) return@forEach
+            val key = r.copy(
+                id = "", name = "", source = if (RoutePolicy.isException(r)) "exception" else "", sortOrder = 0,
+                domains = r.domains.sorted(), ips = r.ips.sorted(), protocol = r.protocol.sorted(),
+                inboundTags = r.inboundTags.sorted(), users = r.users.sorted()
+            )
             if (seen.add(key)) merged += r
         }
         return merged.mapIndexed { i, r -> r.copy(sortOrder = i) }

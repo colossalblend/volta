@@ -76,7 +76,9 @@ class VoltaApp : Application() {
             repository.ensureSeeded()
             // MediaDrm is slow on some devices; warm the cache off the main thread so no
             // screen ever blocks on the first read.
-            runCatching { HwidProvider.getHwid(this@VoltaApp) }
+            if (System.getProperty("volta.shots").isNullOrBlank()) {
+                runCatching { HwidProvider.getHwid(this@VoltaApp) }
+            }
         }
 
         // The home-screen widget has no lifecycle of its own — push state to it.
@@ -96,6 +98,7 @@ class VoltaApp : Application() {
         ConnectionGuard(appScope, repository).start(this)
 
         // Off by default; when switched on, checks Gemini on each server it connects to.
+        repository.observeGemini(appScope, gemini)
         gemini.start()
 
         // Quiet background refresh. The worker itself honours each subscription's own

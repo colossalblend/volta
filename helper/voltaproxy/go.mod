@@ -3,7 +3,7 @@ module voltaproxy
 go 1.25.0
 
 require (
-	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20260828
+	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261221
 	github.com/sagernet/sing v0.9.0-beta.4
 	github.com/sagernet/sing-quic v0.7.1
 	golang.org/x/crypto v0.54.0

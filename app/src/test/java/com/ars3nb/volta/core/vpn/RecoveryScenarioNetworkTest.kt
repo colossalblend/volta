@@ -8,13 +8,19 @@ import android.net.NetworkInfo
 import android.os.Looper
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ars3nb.volta.data.model.VpnConnectionState
+import com.ars3nb.volta.data.repository.RepositoryRoute
+import com.ars3nb.volta.data.repository.RepositoryStamp
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +44,7 @@ class RecoveryScenarioNetworkTest {
     private val checks = mutableListOf<Pair<Long, Network?>>()
     private val completed = mutableListOf<Network?>()
     private var slowPath: Network? = null
+    private var generation = 0L
     private var callbacks = emptySet<ConnectivityManager.NetworkCallback>()
 
     @Before
@@ -49,7 +56,7 @@ class RecoveryScenarioNetworkTest {
             checks += (SystemClock.elapsedRealtime() - start) to path
             if (path != null && path == slowPath) delay(8_000)
             completed += path
-        }.start()
+        }.start { generation++ }
         callbacks = connectivity.networkCallbacks - existing
         check(callbacks.isNotEmpty()) { "NetworkWatcher did not register a callback" }
     }
@@ -57,7 +64,6 @@ class RecoveryScenarioNetworkTest {
     @After
     fun stop() {
         scope.cancel()
-        callbacks.forEach { cm.unregisterNetworkCallback(it) }
     }
 
     private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
@@ -131,6 +137,50 @@ class RecoveryScenarioNetworkTest {
     }
 
     @Test
+    fun s05_fastRoundTripInvalidatesAnExitReplyBeforeTheNextSettledCheck() = runBlocking {
+        val wifi = available(101)
+        advance(5_000)
+        fun stamp() = RepositoryStamp(
+            1, RepositoryRoute(generation, cm.activeNetwork?.toString()), VpnConnectionState.CONNECTED, 1, 100
+        )
+        val first = stamp()
+        var probes = 0
+        val late = verifyTunnel(2, 0, current = { first.permits(stamp(), true, true) }) {
+            probes++
+            val hotspot = available(102)
+            advance(100)
+            available(101)
+            lost(hotspot)
+            true
+        }
+        assertEquals(1, probes)
+        assertEquals(wifi, cm.activeNetwork)
+        assertNull(late)
+        assertTrue(checks.isEmpty())
+        advance(5_000)
+        assertEquals(listOf(wifi), completed)
+    }
+
+    @Test
+    fun s01_resumedTrafficVoidsAnInFlightFailureWithoutAnotherProbe() = runBlocking {
+        val stalls = TunnelStallPolicy()
+        fun tick(down: Long): TunnelStallPolicy.Signal? {
+            advance(2_000)
+            return stalls.sample(SystemClock.elapsedRealtime(), up = 512, down = down)
+        }
+        assertNull(tick(0))
+        val signal = checkNotNull(tick(0))
+        var probes = 0
+        val verdict = verifyTunnel(2, 0, current = { signal.current }) {
+            probes++
+            assertNull(tick(4096))
+            false
+        }
+        assertEquals(1, probes)
+        assertNull(verdict)
+    }
+
+    @Test
     fun s06_offlineThenPortalThenValidationOnTheSameWifiWakesTheWatcher() {
         val wifi = available(101)
         advance(5_000)
@@ -142,10 +192,12 @@ class RecoveryScenarioNetworkTest {
         val hotel = available(102, captive = true)
         advance(5_000)
         assertEquals(DeviceState.Underlying.CAPTIVE, DeviceState.underlying(app))
-        checks.clear()
+        assertEquals(InternetCheck.Status.CAPTIVE, InternetCheck.status(app))
+        assertTrue(checks.isEmpty())
         capabilities(hotel, NetworkCapabilities.TRANSPORT_WIFI)
         advance(5_000)
         assertEquals(DeviceState.Underlying.OK, DeviceState.underlying(app))
+        assertEquals(InternetCheck.Status.OK, InternetCheck.status(app))
         assertEquals("Checks after login (ms, path): $checks", listOf(hotel), checks.map { it.second })
     }
 }

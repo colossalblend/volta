@@ -130,11 +130,12 @@ fun PerAppScreen(vm: VoltaViewModel, onBack: () -> Unit) {
     var showSystem by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { loadApps(context.packageManager) }
+        apps = withContext(Dispatchers.IO) { loadApps(context.packageManager).filterNot { it.packageName == context.packageName } }
         loading = false
     }
 
     val installed = remember(apps) { apps.mapTo(HashSet()) { it.packageName } }
+    val emptyInclude = mode == PerAppMode.INCLUDE && selected.none { it in installed }
     val visible = remember(apps, query, showSystem, selected) {
         apps.asSequence()
             .filter { showSystem || !it.system || it.packageName in selected }
@@ -191,7 +192,7 @@ fun PerAppScreen(vm: VoltaViewModel, onBack: () -> Unit) {
             contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (dirty && state.isConnected) {
+            if (dirty && state.isConnected && !emptyInclude) {
                 item(key = "pending") {
                     PendingBanner(onApply = vm::applyRoutingNow, modifier = Modifier.animateItem())
                 }
@@ -202,7 +203,13 @@ fun PerAppScreen(vm: VoltaViewModel, onBack: () -> Unit) {
                     PerAppModeSelector(mode = mode, onSelect = vm::setPerAppMode)
                     Spacer(Modifier.height(10.dp))
                     AnimatedContent(targetState = mode, label = "perAppHint") { m -> Hint(modeHint(m)) }
-                    if (mode != PerAppMode.OFF && selected.isEmpty()) {
+                    if (mode != PerAppMode.OFF) {
+                        Hint(stringResource(R.string.routing_route_bypass) + " → " + stringResource(R.string.routing_filters) + " ×")
+                    }
+                    if (mode != PerAppMode.OFF) Hint(stringResource(R.string.routing_bypass_filters))
+                    if (emptyInclude && !loading) {
+                        Text(stringResource(R.string.routing_include_empty), color = MaterialTheme.colorScheme.error)
+                    } else if (mode == PerAppMode.EXCLUDE && selected.isEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         Hint(stringResource(R.string.routing_apps_empty_list))
                     } else if (mode == PerAppMode.OFF && selected.isNotEmpty()) {
@@ -214,6 +221,11 @@ fun PerAppScreen(vm: VoltaViewModel, onBack: () -> Unit) {
 
             // Only once the installed apps are known: a set shows and picks only those.
             if (!loading) {
+                val missing = selected - installed
+                if (missing.isNotEmpty()) item(key = "missing") {
+                    Hint(stringResource(R.string.routing_nothing_found) + ": " + missing.sorted().joinToString())
+                    TextButton(onClick = { change(missing, false) }) { Text(stringResource(R.string.routing_remove)) }
+                }
                 item(key = "presets") {
                     AppPresetsSection(
                         mode = mode,
@@ -390,7 +402,7 @@ private fun AppPresetsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (sets.size > 1) {
-                    val everything = sets.flatMap { it.second }
+                    val everything = sets.flatMap { it.second }.distinct()
                     val on = everything.all { it in selected }
                     VoltaChip(
                         text = stringResource(R.string.routing_app_presets_all, everything.size),

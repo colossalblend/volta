@@ -1,26 +1,22 @@
 package com.ars3nb.volta.ui.theme
 
 import android.content.Context
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.MotionDurationScale
 
 /**
- * How long Compose animations take, for the whole window: 0 with «Lite-оформление» on —
- * every animation in the app ends the moment it starts, including the ones nobody wrote
- * a check for (list items, sheets, dialogs, crossfades, infinite loops) — and otherwise
- * the system's own "animation duration scale", the same value Compose uses by default.
- *
- * Handed to the window's Recomposer (MainActivity), which uses a [MotionDurationScale]
- * found in its context instead of its own; read on every frame, so a switch takes effect
- * at once.
+ * Shared by the window Recomposer and custom animations. Snapshot reads also wake
+ * paused transitions when Lite, battery saver or the system's zero scale is turned off.
  */
 class LiteMotionScale(private val context: Context) : MotionDurationScale {
 
-    @Volatile
-    var lite: Boolean = false
-
-    @Volatile
-    private var system: Float = readSystem()
+    var lite by mutableStateOf(false)
+    private var system by mutableFloatStateOf(readSystem())
 
     override val scaleFactor: Float
         get() = if (lite) 0f else system
@@ -30,7 +26,10 @@ class LiteMotionScale(private val context: Context) : MotionDurationScale {
         system = readSystem()
     }
 
-    private fun readSystem(): Float = runCatching {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-    }.getOrDefault(1f)
+    private fun readSystem(): Float {
+        if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) return 0f
+        return runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f).takeIf { it.isFinite() && it >= 0f } ?: 1f
+    }
 }

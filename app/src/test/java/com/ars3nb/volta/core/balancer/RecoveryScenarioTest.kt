@@ -13,6 +13,8 @@ import com.ars3nb.volta.data.model.PingResult
 import com.ars3nb.volta.data.model.PingType
 import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.ServerRole
+import com.ars3nb.volta.data.repository.RepositoryMemo
+import com.ars3nb.volta.data.repository.RepositoryRoute
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -146,8 +148,28 @@ class RecoveryScenarioTest {
             assertTrue(result.retryLater)
             assertTrue(result.ranked.isEmpty())
             assertFalse(result.switched)
-            assertEquals(current?.id, result.selected?.id)
+            assertEquals(current?.id, result.previous?.id)
+            assertNull(result.selected)
         }
+    }
+
+    @Test
+    fun s02_quickPickOnConfirmedLteDoesNotRenewTheCachedHomeMeasurement() = runBlocking {
+        val route = RepositoryRoute(1, "A")
+        val sample = NetworkProbe.Outcome(NetworkRegime.OPEN, emptyList(), 3, 3, 3, 3, measuredAtElapsedMs = nowMs)
+        val cache = RepositoryMemo(route, sample)
+        nowMs += 179_000
+        val result = balancer.choose(
+            servers = listOf(home, lte), scope = BalancerScope.ALL, current = lte,
+            knownNetwork = checkNotNull(cache.read(route, nowMs, 180_000)), quick = true, confirmedId = lte.id,
+            onPhase = { error("Healthy exit unexpectedly entered $it") }
+        )
+        assertEquals(lte.id, result.selected?.id)
+        assertFalse(result.switched)
+        val reused = RepositoryMemo(route, checkNotNull(result.network))
+        assertEquals(sample, reused.read(route, nowMs, 180_000))
+        nowMs += 2_000
+        assertNull(reused.read(route, nowMs, 180_000))
     }
 
     @Test

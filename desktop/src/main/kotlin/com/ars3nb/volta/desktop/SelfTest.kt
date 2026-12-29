@@ -72,10 +72,10 @@ object SelfTest {
         val error = result.exceptionOrNull()
         if (error != null) {
             failures++
-            say("FAIL $name (${ms} ms): ${error::class.simpleName}: ${error.message}")
-            error.stackTrace.take(6).forEach { say("       at $it") }
+            // Messages and return values can contain proxy settings, URLs or local paths.
+            say("FAIL $name (${ms} ms): ${error::class.simpleName}")
         } else {
-            say("ok   $name (${ms} ms)${result.getOrNull()?.let { " — $it" }.orEmpty()}")
+            say("ok   $name (${ms} ms)")
         }
     }
 
@@ -87,7 +87,7 @@ object SelfTest {
             runAll(shots, testProxy)
         } catch (t: Throwable) {
             failures++
-            say("FAIL unexpected: $t")
+            say("FAIL unexpected: ${t::class.simpleName}")
         }
         say(if (failures == 0) "ALL CHECKS PASSED" else "$failures CHECK(S) FAILED")
         runCatching { logFile.parentFile?.mkdirs(); logFile.writeText(log.toString()) }
@@ -99,7 +99,6 @@ object SelfTest {
         val paths = AppPaths(File(work, "data")).apply { ensure() }
         val core = XrayCore.from(paths)
         say("Volta ${AppPaths.appVersion}, ${System.getProperty("os.name")} ${System.getProperty("os.version")}, Java ${System.getProperty("java.version")}")
-        say("resources: ${AppPaths.resourcesDir().absolutePath}")
 
         check("core is bundled") {
             require(core.isPresent) { "no xray at ${core.exe}" }
@@ -289,22 +288,16 @@ object SelfTest {
                 "${totals.downlink} B down, ${totals.uplink} B up, screen ${controller.ui.value.runtime.traffic.downlinkBytes}"
             }
 
-            check("Gemini through the tunnel and through a core of its own") {
+            check("Gemini route isolation (offline)") {
                 val live = controller.ui.value.runtime.connectedServerId ?: error("not connected")
-                val port = controller.tunnel.ports?.exitCheck ?: error("no check port")
-                val probe = com.ars3nb.volta.core.gemini.GeminiProbe(core, paths.runDir)
+                require(controller.tunnel.ports?.exitCheck != null)
                 val server = controller.store.value.servers.first { it.id == live }
-                val tunnel = runBlocking { probe.check(server, live, port) }
-                // Another server than the live one: a short-lived xray.exe of its own.
-                val other = controller.store.value.servers.first { it.id == 4L }
-                val own = runBlocking { probe.check(other, live, port) }
-                // What Google says depends on where the build machine is; the request
-                // itself must have been made and judged, not refused by Volta.
-                listOf(tunnel, own).forEach {
-                    require(it.reason != com.ars3nb.volta.core.gemini.GeminiReason.CANNOT_DIAL &&
-                        it.reason != com.ars3nb.volta.core.gemini.GeminiReason.NEEDS_CONNECTION) { "$it" }
-                }
-                "tunnel: ${tunnel.status}/${tunnel.reason} ${tunnel.region ?: ""}, own core: ${own.status}/${own.reason} ${own.region ?: ""}"
+                val other = controller.store.value.servers.first { it.id != live }
+                val probe = com.ars3nb.volta.core.gemini.GeminiProbe.Companion
+                require(probe.routeFor(server, live, true) == com.ars3nb.volta.core.gemini.GeminiProbe.Route.TUNNEL)
+                require(probe.routeFor(other, live, true) == com.ars3nb.volta.core.gemini.GeminiProbe.Route.ONLY_WHEN_CONNECTED)
+                require(controller.gemini.access.value?.canCompare != true)
+                "Only the active exit can be checked"
             }
 
             if (testProxy) {

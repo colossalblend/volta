@@ -88,19 +88,17 @@ class SocksHttpTest {
         "<script>var og=[null,[1,2,3],2,1,200,\"USA\",null,\"en\"];</script></html>"
 
     @Test
-    fun theNameGoesToTheProxyAndRedirectsCarryTheirCookies() {
+    fun theNameGoesToTheProxyAndRedirectsNeverCarryCookies() {
         FakeProxy { _, path, _ ->
             when (path) {
                 "/" -> "HTTP/1.1 302 Found\r\nLocation: /app?hl=en\r\nSet-Cookie: NID=abc; Domain=.gemini.invalid; Path=/\r\nContent-Length: 0\r\n\r\n"
                 else -> chunked(geminiPage)
             }
         }.use { proxy ->
-            val cookies = mutableListOf(SocksHttp.Cookie("SOCS", "CAI", "gemini.invalid"))
             val response = SocksHttp.get(
                 url = "http://gemini.invalid/",
                 socksPort = proxy.port,
                 headers = mapOf("User-Agent" to GeminiMarkers.USER_AGENT),
-                cookies = cookies,
                 timeoutMs = 5_000,
                 bodyLimit = GeminiMarkers.BODY_LIMIT_BYTES
             )
@@ -109,19 +107,18 @@ class SocksHttpTest {
             assertEquals(geminiPage, response.body)
             // Unresolved: the proxy got the name, not an address this machine looked up.
             assertEquals(listOf("gemini.invalid", "gemini.invalid"), proxy.hosts.toList())
-            assertTrue(proxy.requests[0].contains("Cookie: SOCS=CAI"))
-            assertTrue(proxy.requests[1].contains("NID=abc"))
+            assertTrue(proxy.requests.none { it.contains("Cookie:", ignoreCase = true) })
             assertTrue(proxy.requests[1].contains("Accept-Encoding: identity"))
         }
     }
 
     @Test
-    fun thePageIsJudgedAsOnAndroid() = runBlocking {
+    fun aLookalikePageOnAnotherOriginIsNotAccepted() = runBlocking {
         FakeProxy { _, _, _ -> chunked(geminiPage) }.use { proxy ->
             val result = GeminiProbe.fetch(proxy.port, url = "http://gemini.invalid/")
-            assertEquals(GeminiStatus.AVAILABLE, result.status)
-            assertEquals(GeminiReason.FLAG_ON, result.reason)
-            assertEquals("USA", result.region)
+            assertEquals(GeminiStatus.BLOCKED_OR_ERROR, result.status)
+            assertEquals(GeminiReason.UNRECOGNIZED, result.reason)
+            assertTrue(proxy.requests.none { it.contains("Cookie:", ignoreCase = true) })
         }
     }
 
@@ -144,17 +141,14 @@ class SocksHttpTest {
     }
 
     @Test
-    fun cookiesAreKeptPerSiteAndAnExpiryTakesThemAway() {
-        val jar = mutableListOf<SocksHttp.Cookie>()
-        SocksHttp.remember(jar, "A=1; Domain=.google.com; Path=/", "accounts.google.com")
-        SocksHttp.remember(jar, "B=2; Path=/", "gemini.google.com")
-        // A domain the host isn't in is not taken: the cookie stays with the host.
-        SocksHttp.remember(jar, "C=3; Domain=example.org", "gemini.google.com")
-        assertEquals(setOf("google.com", "gemini.google.com"), jar.map { it.domain }.toSet())
-        assertTrue(SocksHttp.domainMatches("gemini.google.com", "google.com"))
-        assertTrue(!SocksHttp.domainMatches("evilgoogle.com", "google.com"))
-        SocksHttp.remember(jar, "A=gone; Domain=google.com; Max-Age=0", "gemini.google.com")
-        assertEquals(listOf("B", "C"), jar.map { it.name }.sorted())
+    fun signInRedirectIsClassifiedWithoutVisitingTheAccountService() = runBlocking {
+        FakeProxy { _, _, _ ->
+            "HTTP/1.1 302 Found\r\nLocation: https://accounts.google.com/ServiceLogin\r\nContent-Length: 0\r\n\r\n"
+        }.use { proxy ->
+            val result = GeminiProbe.fetch(proxy.port, url = "http://gemini.invalid/")
+            assertEquals(GeminiReason.SIGN_IN, result.reason)
+            assertEquals(listOf("gemini.invalid"), proxy.hosts.toList())
+        }
     }
 
     @Suppress("unused")

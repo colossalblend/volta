@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">Анимациясыз — әлсіз компьютерлерге</string>
     <string name="desktop_traffic_tap_hint">Күнді көру үшін бағанды басыңыз немесе тінтуірмен бойымен жүргізіңіз; бағыт пернелері күндерді ауыстырады</string>
+    <string name="desktop_scale">Терезе масштабы</string>
+    <string name="desktop_keys">Масштаб: Ctrl +/− · Қалпына келтіру: Ctrl+0 · Беттер: Ctrl+1–6 немесе Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">Ағымдағы прокси режимі таңдалған режимнен өзгеше. Windows прокси параметрлерін тексеріңіз.</string>
+    <string name="gemini_stale">Тексеру мерзімі аяқталды</string>
+    <string name="gemini_unconfirmed">Расталмаған</string>
+    <string name="gemini_unchecked">Тексерілмеген</string>
+    <string name="gemini_challenge">Кіру немесе растау қажет</string>
+    <string name="gemini_path_tunnel">Белсенді VPN арқылы</string>
+    <string name="gemini_path_core">Осы сервер арқылы</string>
+    <string name="gemini_direct">VPN-сіз тексеру</string>
+    <string name="gemini_direct_warning">Google жалпыға қолжетімді IP мекенжайыңызды көреді. Gemini бетін VPN-сіз тексеру керек пе?</string>
+    <string name="routing_ad_exception">VPN арқылы жарнамаға рұқсат беру</string>
+    <string name="routing_preview_partial">Алдын ала тексеру барлық ережелерді қамтымайды.</string>
+    <string name="routing_rule_conflict">Бірнеше ереже сәйкес келеді. Нәтиже олардың басымдығына байланысты.</string>
 </resources>

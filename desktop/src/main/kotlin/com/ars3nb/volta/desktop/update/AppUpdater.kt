@@ -5,16 +5,21 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +90,7 @@ class AppUpdater(
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
     private var download: Job? = null
+    private var operation = 0L
 
     @Volatile
     var lastCheck: Long = 0
@@ -103,45 +109,50 @@ class AppUpdater(
     }
 
     /** Forget what was found (the channel changed) and look again. */
-    suspend fun recheck(): UpdateState {
-        if (_state.value !is UpdateState.Downloading) _state.value = UpdateState.Idle
-        return check()
-    }
+    suspend fun recheck(): UpdateState = check(changeChannel = true)
 
-    suspend fun check(): UpdateState {
-        val current = _state.value
-        if (current is UpdateState.Checking || current is UpdateState.Downloading) return current
-        _state.value = UpdateState.Checking
+    suspend fun check(): UpdateState = check(changeChannel = false)
+
+    private suspend fun check(changeChannel: Boolean, retry: Boolean = false): UpdateState {
+        val caller = currentCoroutineContext()
+        val current: UpdateState
+        val id = synchronized(this) {
+            caller.ensureActive()
+            current = if (changeChannel || retry) UpdateState.Idle else _state.value
+            if (current is UpdateState.Checking || current is UpdateState.Downloading) return current
+            if (!changeChannel && !retry && download?.isActive == true) return current
+            if (changeChannel) download?.cancel()
+            _state.value = UpdateState.Checking
+            if (!retry) ++operation
+            operation
+        }
         val now = System.currentTimeMillis()
         val next = try {
             withContext(Dispatchers.IO) {
                 val found = findNewest()
                 when {
-                    found == null -> UpdateState.UpToDate(now)
-                    found.versionCode <= currentCode -> {
-                        downloadDir.deleteRecursively()
-                        UpdateState.UpToDate(now)
-                    }
-
+                    found == null || found.versionCode <= currentCode -> UpdateState.UpToDate(now)
                     verified(found) -> UpdateState.Ready(found)
                     else -> UpdateState.Available(found)
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // Whoever asked went away mid-check. Left at Checking, every later check would
-            // think one is still running and never look again (as fixed on Android).
-            if (_state.value is UpdateState.Checking) _state.value = current
+        } catch (e: CancellationException) {
+            synchronized(this) { if (id == operation) _state.value = current }
             throw e
         } catch (e: Exception) {
             // Not only network errors: a malformed answer must not leave it at Checking.
             UpdateState.Failed(R.string.settings_update_error_check)
         }
-        lastCheck = now
-        _state.value = next
-        return next
+        return synchronized(this) {
+            if (operation != id) return UpdateState.Idle
+            if (next !is UpdateState.Failed) lastCheck = now
+            _state.value = if (retry && next is UpdateState.Available) UpdateState.Downloading(next.info, 0f) else next
+            next
+        }
     }
 
     /** The button: download what was found (or start what already is) and install it. */
+    @Synchronized
     fun downloadAndInstall() {
         val info = when (val s = _state.value) {
             is UpdateState.Available -> s.info
@@ -149,45 +160,78 @@ class AppUpdater(
             is UpdateState.Failed -> s.info
             else -> null
         } ?: return
-        if (download?.isActive == true) return
-        download = scope.launch { fetchAndInstall(info, retry = true) }
+        if (download?.isActive == true || info.versionCode <= currentCode) return
+        val id = ++operation
+        _state.value = UpdateState.Downloading(info, 0f)
+        download = scope.launch { fetchAndInstall(info, retry = true) }.also { job ->
+            job.invokeOnCompletion { error ->
+                if (error is CancellationException) synchronized(this) {
+                    if (operation == id && _state.value is UpdateState.Downloading) _state.value = UpdateState.Available(info)
+                }
+            }
+        }
     }
 
     private suspend fun fetchAndInstall(info: UpdateInfo, retry: Boolean) {
         val result = withContext(Dispatchers.IO) { runCatching { if (!verified(info)) fetch(info) } }
+        currentCoroutineContext().ensureActive()
         val error = result.exceptionOrNull()
         when {
             error == null -> install(info)
             error is CancellationException -> throw error
             // A newer build replaced this one on GitHub meanwhile: take that one.
             error is GoneException && retry -> {
-                _state.value = UpdateState.Available(info)
-                when (val next = check()) {
+                when (val next = check(changeChannel = false, retry = true)) {
                     is UpdateState.Available -> fetchAndInstall(next.info, retry = false)
-                    is UpdateState.Ready -> install(next.info)
+                    is UpdateState.Ready -> fetchAndInstall(next.info, retry = false)
                     else -> Unit
                 }
             }
 
-            else -> _state.value = UpdateState.Failed(
-                if (error is ChecksumException) R.string.settings_update_error_corrupt
-                else R.string.settings_update_error_download,
-                info
-            )
+            else -> {
+                val caller = currentCoroutineContext()
+                synchronized(this) {
+                    caller.ensureActive()
+                    _state.value = UpdateState.Failed(
+                        if (error is ChecksumException) R.string.settings_update_error_corrupt
+                        else R.string.settings_update_error_download, info
+                    )
+                }
+            }
         }
     }
 
-    private fun install(info: UpdateInfo) {
+    private suspend fun install(info: UpdateInfo) {
+        currentCoroutineContext().ensureActive()
+        if (info.url == betaUrl(repo, info.asset.name, site) && !beta()) {
+            _state.value = UpdateState.Idle
+            return
+        }
         _state.value = UpdateState.Ready(info)
-        val ok = runCatching { launchInstaller(file(info), info.asset.silentArgs) }.getOrDefault(false)
+        val ok = try {
+            launchInstaller(file(info), info.asset.silentArgs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
         if (!ok) _state.value = UpdateState.Failed(R.string.settings_update_error_installer, info)
     }
 
     private fun findNewest(): UpdateInfo? {
-        val stable = fetchText(latestUrl(repo, MANIFEST, site))?.let(::parseManifest)
+        val stable = fetchText(latestUrl(repo, MANIFEST, site))?.let {
+            parseManifest(it)?.takeIf { m -> m.tag != BETA_TAG && m.installer != null }
+                ?: throw IOException("invalid release manifest")
+        }
         val test = if (beta()) {
             // A missing or broken test build must not hide a good release.
-            runCatching { fetchText(betaUrl(repo, MANIFEST, site))?.let(::parseManifest) }.getOrNull()
+            try {
+                fetchText(betaUrl(repo, MANIFEST, site))?.let(::parseManifest)
+                    ?.takeIf { it.installer != null && (it.tag.isEmpty() || it.tag == BETA_TAG) }?.copy(tag = BETA_TAG)
+            } catch (e: IOException) {
+                if (stable == null) throw e
+                null
+            }
         } else null
         val manifest = listOfNotNull(stable, test).maxByOrNull { it.versionCode } ?: return null
         val asset = manifest.installer ?: return null
@@ -204,7 +248,13 @@ class AppUpdater(
         val c = open(url, proxy)
         try {
             when (val code = c.responseCode) {
-                in 200..299 -> c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                200 -> c.inputStream.use {
+                    val bytes = it.readNBytes(MAX_MANIFEST_SIZE + 1)
+                    if (bytes.size > MAX_MANIFEST_SIZE || (c.contentLengthLong >= 0 && c.contentLengthLong != bytes.size.toLong())) {
+                        throw IOException("invalid manifest size")
+                    }
+                    bytes.toString(Charsets.UTF_8)
+                }
                 in NOT_THERE -> null
                 else -> throw IOException("HTTP $code")
             }
@@ -213,49 +263,28 @@ class AppUpdater(
         }
     }
 
-    private fun fetch(info: UpdateInfo) {
+    private suspend fun fetch(info: UpdateInfo) {
         val target = file(info)
-        downloadDir.mkdirs()
-        downloadDir.listFiles()?.forEach { it.delete() }
-        val part = File(target.path + ".part")
-        _state.value = UpdateState.Downloading(info, 0f)
+        val context = currentCoroutineContext()
         route { proxy ->
+            context.ensureActive()
             val c = open(info.url, proxy)
             try {
                 val code = c.responseCode
                 if (code in NOT_THERE) throw GoneException()
-                if (code !in 200..299) throw IOException("HTTP $code")
-                val total = info.asset.size.takeIf { it > 0 } ?: c.contentLengthLong
-                val digest = MessageDigest.getInstance("SHA-256")
-                var read = 0L
-                var shown = -1
+                if (code != 200) throw IOException("HTTP $code")
                 c.inputStream.use { input ->
-                    part.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            output.write(buffer, 0, n)
-                            digest.update(buffer, 0, n)
-                            read += n
-                            val percent = if (total > 0) (read * 100 / total).toInt().coerceAtMost(100) else 0
-                            if (percent != shown) {
-                                shown = percent
-                                _state.value = UpdateState.Downloading(info, percent / 100f)
-                            }
+                    saveInstaller(target, info.asset, input, c.contentLengthLong) { progress ->
+                        synchronized(this) {
+                            context.ensureActive()
+                            _state.value = UpdateState.Downloading(info, progress)
                         }
                     }
-                }
-                if (!hex(digest.digest()).equals(info.asset.sha256, ignoreCase = true)) {
-                    part.delete()
-                    throw ChecksumException()
                 }
             } finally {
                 c.disconnect()
             }
         }
-        target.delete()
-        if (!part.renameTo(target)) throw IOException("could not keep the download")
     }
 
     /** Directly first, then (only if that failed and the VPN is on) through Volta's proxy. */
@@ -279,7 +308,7 @@ class AppUpdater(
 
     private fun verified(info: UpdateInfo): Boolean {
         val f = file(info)
-        if (!f.isFile || f.length() != info.asset.size) return false
+        if (!f.isFile || Files.isSymbolicLink(f.toPath()) || f.length() != info.asset.size) return false
         return sha256(f).equals(info.asset.sha256, ignoreCase = true)
     }
 
@@ -297,6 +326,12 @@ class AppUpdater(
     companion object {
         const val DEFAULT_REPO = "colossalblend/volta"
         const val MANIFEST = "windows-update.json"
+        private const val MAX_MANIFEST_SIZE = 256 * 1024
+        private val RELEASE_TAG = Regex("v[A-Za-z0-9._+-]+")
+        private val SETUP_NAME = Regex("[a-z0-9][a-z0-9._+-]*\\.exe", RegexOption.IGNORE_CASE)
+        private val DEVICE_NAME = Regex("(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", RegexOption.IGNORE_CASE)
+        private val SHA256 = Regex("[0-9a-fA-F]{64}")
+        private val UPDATE_ARGS = listOf("--silent", "--update", "--launch")
 
         /** The rolling pre-release CI keeps for the main branch (as on Android). */
         const val BETA_TAG = "apk-main"
@@ -327,21 +362,59 @@ class AppUpdater(
         fun parseManifest(json: String): Manifest? = runCatching {
             val root = JsonParser.parseString(json).asJsonObject
             fun JsonObject.str(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val tag = root.get("tag")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+            if (tag.isNotEmpty() && tag != BETA_TAG && !RELEASE_TAG.matches(tag)) return null
+            val code = root.str("versionCode").toIntOrNull()?.takeIf { it > 0 } ?: return null
             val installer = root.get("installer")?.takeIf { it.isJsonObject }?.asJsonObject?.let { o ->
-                val silent = o.get("silent")?.takeIf { it.isJsonArray }?.asJsonArray
-                    ?.mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString }
-                    ?.filter { it.startsWith("-") || it.startsWith("/") }
-                    .orEmpty()
-                UpdateAsset(o.str("name"), o.get("size")?.asLong ?: 0L, o.str("sha256"), silent)
-            }?.takeIf { it.name.endsWith(".exe", true) && it.sha256.length == 64 && it.size > 0 }
+                val silent = o.get("silent")?.takeUnless { it.isJsonNull }?.asJsonArray?.map { it.asString }.orEmpty()
+                if (silent.isNotEmpty() && silent != UPDATE_ARGS) return@let null
+                val name = o.str("name")
+                if (!SETUP_NAME.matches(name) || DEVICE_NAME.matches(name.substringBefore('.'))) return@let null
+                if (name.contains("-windows-", true) && !name.endsWith("-windows-x64-setup.exe", true)) return@let null
+                if (!SHA256.matches(o.str("sha256"))) return@let null
+                val size = o.str("size").toLongOrNull()?.takeIf { it > 0 } ?: return@let null
+                UpdateAsset(name, size, o.str("sha256"), silent)
+            }
             Manifest(
-                versionCode = root.get("versionCode").asInt,
+                versionCode = code,
                 versionName = root.str("versionName"),
                 xray = root.str("xray"),
-                tag = root.str("tag"),
+                tag = tag,
                 installer = installer
             )
         }.getOrNull()
+
+        internal fun saveInstaller(
+            target: File, asset: UpdateAsset, input: InputStream, contentLength: Long, progress: (Float) -> Unit
+        ) {
+            if (contentLength >= 0 && contentLength != asset.size) throw ChecksumException()
+            val dir = target.absoluteFile.parentFile ?: throw IOException("no download directory")
+            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("could not create download directory")
+            if (dir.usableSpace in 1L until asset.size) throw IOException("not enough space")
+            val part = File.createTempFile("volta-", ".part", dir)
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                var read = 0L
+                part.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (n > asset.size - read) throw ChecksumException()
+                        output.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                        read += n
+                        progress(read.toFloat() / asset.size)
+                    }
+                    if (read != asset.size || !hex(digest.digest()).equals(asset.sha256, true)) throw ChecksumException()
+                    output.fd.sync()
+                }
+                progress(1f)
+                Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                part.delete()
+            }
+        }
 
         fun sha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")

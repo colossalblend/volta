@@ -18,9 +18,8 @@ import javax.net.ssl.SSLSocketFactory
 /**
  * A page fetched through a local SOCKS5 port, the way Android's OkHttp does it for the
  * Gemini check: the host name goes to the proxy unresolved, so the exit resolves it and
- * Google sees the exit's DNS and address, never this computer's. Redirects are followed
- * with the cookies they set (a browser's way: Google's hops rely on them), and at most
- * [bodyLimit] bytes of the page are read.
+ * Google sees the exit's DNS and address. The explicitly approved comparison has its
+ * own entry point. Neither route visits account pages or accepts cookies.
  *
  * Java's own HttpURLConnection resolves the name on this computer before it asks the
  * proxy, and java.net.http has no SOCKS at all: hence this small client. HTTP/1.1 with
@@ -30,10 +29,6 @@ internal object SocksHttp {
 
     data class Response(val code: Int, val finalUrl: String, val body: String)
 
-    /** One cookie as the client keeps it for a single check. */
-    data class Cookie(val name: String, val value: String, val domain: String)
-
-    private const val MAX_REDIRECTS = 8
     private const val MAX_HEADER_BYTES = 64 * 1024
 
     /**
@@ -45,18 +40,32 @@ internal object SocksHttp {
         url: String,
         socksPort: Int,
         headers: Map<String, String>,
-        cookies: MutableList<Cookie>,
         timeoutMs: Long,
         bodyLimit: Int,
-        onSocket: AtomicReference<Socket?>? = null
+        onSocket: AtomicReference<Socket?>? = null,
+        guard: () -> Unit = {}
+    ): Response = read(url, Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)),
+        headers, timeoutMs, bodyLimit, onSocket, guard)
+
+    fun compare(headers: Map<String, String>, onSocket: AtomicReference<Socket?>, guard: () -> Unit): Response =
+        read(GeminiMarkers.URL, Proxy.NO_PROXY, headers, GeminiMarkers.TIMEOUT_MS,
+            GeminiMarkers.BODY_LIMIT_BYTES, onSocket, guard)
+
+    private fun read(
+        url: String, proxy: Proxy, headers: Map<String, String>, timeoutMs: Long,
+        bodyLimit: Int, onSocket: AtomicReference<Socket?>?, guard: () -> Unit
     ): Response {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadline = System.nanoTime() / 1_000_000L + timeoutMs
         var current = URI(url)
-        repeat(MAX_REDIRECTS + 1) {
-            val hop = once(current, socksPort, headers, cookies, deadline, bodyLimit, onSocket)
+        repeat(GeminiMarkers.MAX_REDIRECTS + 1) {
+            guard()
+            val hop = once(current, proxy, headers, deadline, bodyLimit, onSocket, guard)
             val location = hop.location
             if (hop.code in REDIRECTS && location != null) {
-                current = current.resolve(location.trim().replace(" ", "%20"))
+                val next = current.resolve(location.trim().replace(" ", "%20"))
+                if (next.scheme != current.scheme || next.rawAuthority != current.rawAuthority ||
+                    next.rawPath !in setOf("/", "/app", "/app/")) return Response(hop.code, next.toString(), "")
+                current = next
                 return@repeat
             }
             return Response(hop.code, current.toString(), hop.body)
@@ -70,31 +79,35 @@ internal object SocksHttp {
 
     private fun once(
         uri: URI,
-        socksPort: Int,
+        proxy: Proxy,
         headers: Map<String, String>,
-        cookies: MutableList<Cookie>,
         deadline: Long,
         bodyLimit: Int,
-        onSocket: AtomicReference<Socket?>?
+        onSocket: AtomicReference<Socket?>?,
+        guard: () -> Unit
     ): Hop {
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: throw IOException("no scheme")
         if (scheme != "https" && scheme != "http") throw IOException("unsupported scheme $scheme")
         val host = uri.host ?: throw IOException("no host")
         val tls = scheme == "https"
         val port = if (uri.port > 0) uri.port else if (tls) 443 else 80
-        val raw = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)))
+        val raw = Socket(proxy)
         onSocket?.set(raw)
         try {
             raw.soTimeout = remaining(deadline)
-            // Unresolved: Java's SOCKS client then sends the name itself (SOCKS5 "domain").
-            raw.connect(InetSocketAddress.createUnresolved(host, port), remaining(deadline))
+            guard()
+            val target = if (proxy == Proxy.NO_PROXY) InetSocketAddress(host, port)
+                else InetSocketAddress.createUnresolved(host, port)
+            guard()
+            raw.connect(target, remaining(deadline))
+            guard()
             val socket: Socket = if (tls) {
                 val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                     .createSocket(raw, host, port, true) as SSLSocket
                 ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                 ssl.soTimeout = remaining(deadline)
+                guard()
                 ssl.startHandshake()
-                onSocket?.set(ssl)
                 ssl
             } else {
                 raw
@@ -108,12 +121,9 @@ internal object SocksHttp {
                 headers.forEach { (k, v) -> request.append(k).append(": ").append(v).append("\r\n") }
                 request.append("Accept-Encoding: identity\r\n")
                 request.append("Connection: close\r\n")
-                val sent = cookies.filter { domainMatches(host, it.domain) }
-                if (sent.isNotEmpty()) {
-                    request.append("Cookie: ").append(sent.joinToString("; ") { "${it.name}=${it.value}" }).append("\r\n")
-                }
                 request.append("\r\n")
                 s.getOutputStream().apply {
+                    guard()
                     write(request.toString().toByteArray(Charsets.ISO_8859_1))
                     flush()
                 }
@@ -126,7 +136,6 @@ internal object SocksHttp {
                     val i = line.indexOf(':')
                     if (i <= 0) null else line.substring(0, i).trim().lowercase(Locale.ROOT) to line.substring(i + 1).trim()
                 }
-                fields.filter { it.first == "set-cookie" }.forEach { (_, v) -> remember(cookies, v, host) }
                 val location = fields.firstOrNull { it.first == "location" }?.second
                 if (code in REDIRECTS && location != null) return Hop(code, location, "")
                 val type = fields.firstOrNull { it.first == "content-type" }?.second.orEmpty()
@@ -145,33 +154,8 @@ internal object SocksHttp {
         }
     }
 
-    /** The cookie a `Set-Cookie` line sets, or takes away (an expiry in the past). */
-    internal fun remember(cookies: MutableList<Cookie>, header: String, host: String) {
-        val parts = header.split(';').map { it.trim() }
-        val pair = parts.firstOrNull() ?: return
-        val eq = pair.indexOf('=')
-        if (eq <= 0) return
-        val name = pair.substring(0, eq).trim()
-        val value = pair.substring(eq + 1).trim()
-        val attrs = parts.drop(1).associate { a ->
-            val i = a.indexOf('=')
-            if (i < 0) a.lowercase(Locale.ROOT) to "" else a.substring(0, i).trim().lowercase(Locale.ROOT) to a.substring(i + 1).trim()
-        }
-        val domain = attrs["domain"]?.trimStart('.')?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() && domainMatches(host, it) }
-            ?: host.lowercase(Locale.ROOT)
-        cookies.removeAll { it.name == name && it.domain == domain }
-        val gone = attrs["max-age"]?.toLongOrNull()?.let { it <= 0 } == true
-        if (!gone) cookies += Cookie(name, value, domain)
-    }
-
-    internal fun domainMatches(host: String, domain: String): Boolean {
-        val h = host.lowercase(Locale.ROOT)
-        val d = domain.lowercase(Locale.ROOT).trimStart('.')
-        return h == d || h.endsWith(".$d")
-    }
-
     private fun remaining(deadline: Long): Int {
-        val left = deadline - System.currentTimeMillis()
+        val left = deadline - System.nanoTime() / 1_000_000L
         if (left <= 0) throw SocketTimeoutException("deadline")
         return left.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }

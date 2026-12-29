@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">بدون انیمیشن، برای رایانه‌های ضعیف</string>
     <string name="desktop_traffic_tap_hint">برای دیدن یک روز روی ستون کلیک کنید یا موس را روی ستون‌ها بکشید؛ کلیدهای جهت روزها را جابه‌جا می‌کنند</string>
+    <string name="desktop_scale">بزرگ‌نمایی پنجره</string>
+    <string name="desktop_keys">بزرگ‌نمایی: Ctrl +/− · بازنشانی: Ctrl+0 · صفحه‌ها: Ctrl+1–6 یا Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">حالت فعلی پراکسی با انتخاب شما متفاوت است. تنظیمات پراکسی ویندوز را بررسی کنید.</string>
+    <string name="gemini_stale">نتیجهٔ بررسی منقضی شده است</string>
+    <string name="gemini_unconfirmed">تأیید نشده</string>
+    <string name="gemini_unchecked">بررسی نشده</string>
+    <string name="gemini_challenge">ورود یا تأیید لازم است</string>
+    <string name="gemini_path_tunnel">از طریق VPN فعال</string>
+    <string name="gemini_path_core">از طریق این سرور</string>
+    <string name="gemini_direct">بررسی بدون VPN</string>
+    <string name="gemini_direct_warning">Google نشانی IP عمومی شما را می‌بیند. صفحهٔ Gemini بدون VPN بررسی شود؟</string>
+    <string name="routing_ad_exception">اجازه به تبلیغات از طریق VPN</string>
+    <string name="routing_preview_partial">در این پیش‌نمایش نمی‌توان همهٔ قوانین را ارزیابی کرد.</string>
+    <string name="routing_rule_conflict">چند قانون مطابقت دارند. نتیجه به اولویت آن‌ها بستگی دارد.</string>
 </resources>

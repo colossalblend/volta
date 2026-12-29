@@ -5,7 +5,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -160,12 +162,12 @@ namespace Volta.Setup
         /// No Volta (nor its core or helpers) runs from [dirs] afterwards: asked politely first,
         /// ended if it won't go; the user's proxy is put back if anything had to be ended.
         /// </summary>
-        public static void Stop(IEnumerable<string> dirs, Report report, double at)
+        public static bool Stop(IEnumerable<string> dirs, Report report, double at)
         {
             var list = dirs.Where(d => !string.IsNullOrEmpty(d)).ToList();
             var running = Native.ProcessesIn(list);
             bool asked = AskToQuit();
-            if (running.Count == 0 && !asked) return;
+            if (running.Count == 0 && !asked) return Proxy.RestoreFromBackup();
             report?.Invoke(at, Text.T.StatusClosing);
             Log.Line("running from the install folder: " + string.Join(", ", running.Select(p => p.ProcessName + "#" + p.Id)));
             var until = DateTime.UtcNow.AddSeconds(asked ? 20 : 2);
@@ -175,7 +177,6 @@ namespace Volta.Setup
                 if (running.Count == 0) break;
                 Thread.Sleep(250);
             }
-            bool killed = false;
             foreach (var p in Native.ProcessesIn(list))
             {
                 try
@@ -183,50 +184,171 @@ namespace Volta.Setup
                     Log.Line("ending " + p.ProcessName + "#" + p.Id);
                     p.Kill();
                     p.WaitForExit(5000);
-                    killed = true;
                 }
                 catch (Exception e) { Log.Line("could not end " + p.Id + ": " + e.Message); }
             }
-            if (killed || !asked) Proxy.RestoreFromBackup();
+            if (Native.ProcessesIn(list).Count != 0) throw new IOException(Text.T.ErrorLocked + " Volta.exe");
             Thread.Sleep(300);
+            return Proxy.RestoreFromBackup();
         }
     }
 
     /// <summary>The user's proxy setting back from Volta's own backup (proxy-backup.json, see SystemProxy.kt).</summary>
     internal static class Proxy
     {
-        public static void RestoreFromBackup()
+        internal const string DefaultBypass = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;" +
+            "172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;" +
+            "172.31.*;192.168.*;169.254.*;<local>";
+
+        internal sealed class Snapshot
         {
-            var file = Path.Combine(Places.DataDir, "proxy-backup.json");
-            if (!File.Exists(file)) return;
+            internal readonly int? Enable, Flags;
+            internal readonly string Server, Bypass, Pac;
+            internal Snapshot(int? enable, string server, string bypass, string pac, int? flags)
+            {
+                Enable = enable; Server = server; Bypass = bypass; Pac = pac; Flags = flags;
+            }
+            internal int EffectiveFlags => Flags ?? (1 | (Enable == 1 ? 2 : 0) | (string.IsNullOrWhiteSpace(Pac) ? 0 : 4));
+            internal bool Matches(Snapshot other) => other != null && Enable == other.Enable && Server == other.Server &&
+                Bypass == other.Bypass && Pac == other.Pac && Flags == other.Flags;
+            internal bool Restored(Snapshot now) => Matches(now) || (Flags == null &&
+                new Snapshot(Enable, Server, Bypass, Pac, EffectiveFlags).Matches(now));
+            internal bool Valid => !(Enable < 0 || Enable > 1 || Flags < 0 || Flags > 15) &&
+                !new[] { Server, Bypass, Pac }.Any(s => s != null && s.Contains("\0"));
+            internal bool IsVolta => Valid && Enable == 1 && Flags == 3 && Pac == null && Server != null &&
+                Server.StartsWith("127.0.0.1:", StringComparison.Ordinal) && int.TryParse(Server.Substring(10), out int port) &&
+                port > 0 && port <= 65535 && Server == "127.0.0.1:" + port &&
+                (Bypass == DefaultBypass || Bypass?.EndsWith(";" + DefaultBypass, StringComparison.Ordinal) == true);
+        }
+
+        // Program.Json also reads loosely formatted installer metadata. Accept only the
+        // two-level object syntax produced by SystemProxy before calling that parser.
+        private const string Quoted = @"""(?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*""";
+        private const string Field = @"\s*" + Quoted + @"\s*:\s*";
+        private const string Scalar = @"(?:null|0|[1-9][0-9]?|" + Quoted + @")\s*";
+        private const string Item = Field + Scalar;
+        private const string Entry = Field + "(?:" + Scalar + @"|\{\s*(?:" + Item + "(?:," + Item + @")*)?\}\s*)";
+        private static readonly Regex Record = new Regex(@"\A\s*\{" + Entry + "(?:," + Entry + @")*\}\s*\z",
+            RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+        private static Snapshot ParseSnapshot(object value, bool legacy)
+        {
+            if (!(value is Dictionary<string, object> fields) || (!legacy && fields.Count != 5)) return null;
+            foreach (var pair in fields)
+            {
+                bool number = pair.Key == "proxyEnable" || pair.Key == "flags";
+                if (!number && pair.Key != "proxyServer" && pair.Key != "proxyOverride" && pair.Key != "autoConfigUrl") return null;
+                if (pair.Value == null ? legacy : (number ? !(pair.Value is double) : !(pair.Value is string))) return null;
+            }
+            var snapshot = new Snapshot(Json.Int(fields, "proxyEnable"), Json.Str(fields, "proxyServer"),
+                Json.Str(fields, "proxyOverride"), Json.Str(fields, "autoConfigUrl"), Json.Int(fields, "flags"));
+            return snapshot.Valid ? snapshot : null;
+        }
+
+        // true means the backup may be retired. Keep it on any uncertain outcome.
+        internal static bool Restore(string text, Func<Snapshot> read, Func<Snapshot, bool> write)
+        {
+            if (!Record.IsMatch(text) || !(Json.Parse(text) is Dictionary<string, object> root) ||
+                !root.TryGetValue("previous", out var previous)) return false;
+            bool legacy = root.Count == 2;
+            if (!legacy && (root.Count != 4 || !root.ContainsKey("replacing"))) return false;
+            var before = ParseSnapshot(previous, legacy);
+            var expected = new Snapshot(1, Json.Str(root, "applied"), legacy ? DefaultBypass : Json.Str(root, "bypass"), null, 3);
+            if (before == null || !expected.IsVolta) return false;
+            Snapshot replacing = null;
+            if (!legacy && root["replacing"] != null)
+            {
+                replacing = ParseSnapshot(root["replacing"], false);
+                if (replacing == null || (!replacing.IsVolta && !before.Matches(replacing))) return false;
+            }
+            var now = read();
+            if (now == null || !now.Valid) return false;
+            if (before.Restored(now)) return true;
+            if (!expected.Matches(now) && !now.Matches(replacing)) return replacing == null;
+            return now.Matches(read()) && write(before) && before.Restored(read());
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct OptionList
+        {
+            public int Size;
+            public IntPtr Connection;
+            public int Count, Error;
+            public IntPtr Options;
+        }
+
+        [DllImport("wininet.dll", ExactSpelling = true)]
+        private static extern bool InternetQueryOptionW(IntPtr handle, int option, ref OptionList list, ref int length);
+
+        // Same LAN connection and INTERNET_PER_CONN_FLAGS query as WinApi.kt.
+        private static int QueryFlags()
+        {
+            int size = Marshal.SizeOf(typeof(OptionList));
+            var list = new OptionList { Size = size, Count = 1, Options = Marshal.AllocHGlobal(16) };
             try
             {
-                var root = Json.Parse(File.ReadAllText(file, Encoding.UTF8)) as Dictionary<string, object>;
-                var prev = root != null && root.TryGetValue("previous", out var p) ? p as Dictionary<string, object> : null;
-                var applied = Json.Str(root, "applied");
-                using (var k = Registry.CurrentUser.CreateSubKey(Places.ProxyKey))
-                {
-                    var now = k.GetValue("ProxyServer") as string;
-                    bool stillOurs = string.IsNullOrWhiteSpace(now) || now == applied;
-                    if (stillOurs && prev != null)
-                    {
-                        int enable = Json.Int(prev, "proxyEnable") ?? 0;
-                        string server = Json.Str(prev, "proxyServer");
-                        string bypass = Json.Str(prev, "proxyOverride");
-                        string pac = Json.Str(prev, "autoConfigUrl");
-                        int flags = Json.Int(prev, "flags") ?? (1 | (enable == 1 ? 2 : 0) | (string.IsNullOrEmpty(pac) ? 0 : 4));
-                        Native.SetPerConnection(flags, server, bypass, pac);
-                        k.SetValue("ProxyEnable", enable, RegistryValueKind.DWord);
-                        SetOrDelete(k, "ProxyServer", server);
-                        SetOrDelete(k, "ProxyOverride", bypass);
-                        SetOrDelete(k, "AutoConfigURL", pac);
-                        Native.ProxyChanged();
-                        Log.Line("proxy restored from Volta's backup (enable=" + enable + ", server=" + (server ?? "-") + ")");
-                    }
-                }
-                File.Delete(file);
+                Marshal.WriteInt64(list.Options, 0, 1);
+                Marshal.WriteInt64(list.Options, 8, 0);
+                if (!InternetQueryOptionW(IntPtr.Zero, 75, ref list, ref size)) throw new IOException("WinINet query failed");
+                return Marshal.ReadInt32(list.Options, IntPtr.Size);
             }
-            catch (Exception e) { Log.Line("proxy restore: " + e.Message); }
+            finally { Marshal.FreeHGlobal(list.Options); }
+        }
+
+        private static Snapshot Read()
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(Places.ProxyKey))
+            {
+                if (k == null) throw new IOException("Internet Settings unavailable");
+                var names = k.GetValueNames();
+                object Value(string name, RegistryValueKind kind)
+                {
+                    if (!names.Contains(name, StringComparer.OrdinalIgnoreCase)) return null;
+                    if (k.GetValueKind(name) != kind) throw new IOException("Unexpected registry type");
+                    return k.GetValue(name) ?? throw new IOException("Registry value unavailable");
+                }
+                return new Snapshot((int?)Value("ProxyEnable", RegistryValueKind.DWord), (string)Value("ProxyServer", RegistryValueKind.String),
+                    (string)Value("ProxyOverride", RegistryValueKind.String), (string)Value("AutoConfigURL", RegistryValueKind.String), QueryFlags());
+            }
+        }
+
+        private static bool Write(Snapshot previous)
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(Places.ProxyKey, true))
+            {
+                if (k == null || !Native.SetPerConnection(previous.EffectiveFlags, previous.Server, previous.Bypass, previous.Pac)) return false;
+                if (previous.Enable.HasValue) k.SetValue("ProxyEnable", previous.Enable.Value, RegistryValueKind.DWord);
+                else k.DeleteValue("ProxyEnable", false);
+                SetOrDelete(k, "ProxyServer", previous.Server);
+                SetOrDelete(k, "ProxyOverride", previous.Bypass);
+                SetOrDelete(k, "AutoConfigURL", previous.Pac);
+                Native.ProxyChanged();
+                return true;
+            }
+        }
+
+        public static bool RestoreFromBackup()
+        {
+            var file = Path.Combine(Places.DataDir, "proxy-backup.json");
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(file); }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception e) { Log.Line("proxy backup: " + e.GetType().Name); return false; }
+            try
+            {
+                if ((attributes & FileAttributes.ReparsePoint) != 0) return false;
+                var text = File.ReadAllText(file, new UTF8Encoding(false, true));
+                bool Unchanged() => text == File.ReadAllText(file, Encoding.UTF8);
+                if (Restore(text, Read, snapshot => Unchanged() && Write(snapshot)) && Unchanged())
+                {
+                    File.Delete(file);
+                    return true;
+                }
+                Log.Line("proxy recovery incomplete; backup retained");
+            }
+            catch (Exception e) { Log.Line("proxy restore: " + e.GetType().Name); }
+            return false;
         }
 
         private static void SetOrDelete(RegistryKey k, string name, string value)
@@ -587,9 +709,11 @@ namespace Volta.Setup
             Log.Line("uninstall from " + (dir ?? "(nowhere)") + ", remove data: " + removeData);
 
             report(0.05, Text.T.StatusClosing);
-            RunningVolta.Stop(existing.AllDirs.Concat(new[] { dir }), report, 0.05);
-            // Whatever ended Volta, the user's network goes back to how it was.
-            Proxy.RestoreFromBackup();
+            bool recovered = RunningVolta.Stop(existing.AllDirs.Concat(new[] { dir }), report, 0.05);
+            // Stop also checks for a backup after an earlier crash. Do not delete
+            // the only recovery record if Windows could not confirm the restore.
+            if (removeData && !recovered)
+                throw new IOException(Text.T.ErrorUnexpected + " proxy-backup.json");
 
             foreach (var code in existing.LegacyProducts)
             {

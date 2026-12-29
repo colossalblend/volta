@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -51,7 +52,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -79,6 +80,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.ars3nb.volta.R
 import com.ars3nb.volta.data.model.TrafficStats
 import com.ars3nb.volta.data.model.VpnConnectionState
@@ -135,61 +139,61 @@ fun PowerButton(
 
     // How much of the disc the patina covers, 0..1.
     val patina = remember { Animatable(if (up) 1f else 0f) }
-    LaunchedEffect(up, busy, draining, failed) {
+    LaunchedEffect(up, busy, draining, still) {
         when {
             still -> patina.snapTo(if (up) 1f else 0f)
-            up -> patina.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
+            up -> if (patina.value != 1f) patina.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
             draining -> patina.animateTo(0f, tween(650, easing = FastOutSlowInEasing))
             // Creeps and never quite arrives: picking a server can take a while.
             busy -> patina.animateTo(0.42f, tween(7_000, easing = CubicBezierEasing(0.1f, 0.6f, 0.3f, 1f)))
-            else -> patina.animateTo(0f, tween(600, easing = FastOutSlowInEasing))
+            patina.value != 0f -> patina.animateTo(0f, tween(600, easing = FastOutSlowInEasing))
         }
     }
 
     val oxide = remember { Animatable(0f) }
     val shake = remember { Animatable(0f) }
-    LaunchedEffect(failed) {
-        if (failed) {
-            oxide.snapTo(0.85f)
-            if (!still) for (x in listOf(10f, -8f, 6f, -4f, 2f, 0f)) shake.animateTo(x, tween(55))
-            oxide.animateTo(0.3f, tween(700))
+    LaunchedEffect(failed, still) {
+        // A retry can interrupt the shake between any two offsets.
+        shake.snapTo(0f)
+        if (!failed || still) {
+            oxide.snapTo(if (failed) 0.3f else 0f)
         } else {
-            oxide.animateTo(0f, tween(300))
+            oxide.snapTo(0.85f)
+            for (x in floatArrayOf(10f, -8f, 6f, -4f, 2f, 0f)) shake.animateTo(x, tween(55))
+            oxide.animateTo(0.3f, tween(700))
         }
     }
 
-    // One ring and a tick on the hand when the tunnel comes up.
+    // One owner for the ring. Returning to an already connected screen isn't a new connection.
     val burst = remember { Animatable(1f) }
-    LaunchedEffect(up) {
-        if (up) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            if (!still) {
-                burst.snapTo(0f)
-                burst.animateTo(1f, tween(1_100, easing = FastOutSlowInEasing))
-            }
-        }
-    }
-    // The same ring, lighter on the hand, when a switch has landed on its new node.
-    var wasMoving by remember { mutableStateOf(false) }
-    LaunchedEffect(moving) {
-        if (wasMoving && !moving && up) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (!still) {
-                burst.snapTo(0f)
-                burst.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
-            }
-        }
+    var wasUp by remember { mutableStateOf(up) }
+    var wasMoving by remember { mutableStateOf(moving) }
+    LaunchedEffect(up, moving, still) {
+        val landed = wasMoving && !moving && up
+        val started = !wasUp && up && !moving
+        wasUp = up
         wasMoving = moving
+        if (!landed && !started) {
+            burst.snapTo(1f)
+            return@LaunchedEffect
+        }
+        haptics.performHapticFeedback(if (landed) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress)
+        if (!still) {
+            burst.snapTo(0f)
+            burst.animateTo(1f, tween(if (landed) 900 else 1_100, easing = FastOutSlowInEasing))
+        }
     }
 
-    val sparkAlpha by animateFloatAsState(if (busy || moving) 1f else 0f, tween(450), label = "spark")
+    val sparkAlpha by discFloat(still, if (busy || moving) 1f else 0f, tween(450), "spark")
     // The switching arc: in quickly, out with the landing ring.
-    val arcAlpha by animateFloatAsState(
+    val arcAlpha by discFloat(
+        still,
         if (moving) 1f else 0f,
         if (moving) tween(220) else tween(500),
         label = "switchArc"
     )
-    val fieldAlpha by animateFloatAsState(
+    val fieldAlpha by discFloat(
+        still,
         targetValue = when {
             up -> 1f
             busy -> 0.45f
@@ -198,46 +202,48 @@ fun PowerButton(
         animationSpec = tween(800),
         label = "field"
     )
-    val ringColor by animateColorAsState(
-        if (up) Metals.patina else Metals.copper,
-        tween(700),
-        label = "ringColor"
-    )
+    val ringTarget = if (up) Metals.patina else Metals.copper
+    val ringColor by if (still) rememberUpdatedState(ringTarget)
+        else animateColorAsState(ringTarget, tween(700), label = "ringColor")
 
     // Two clocks: the spark's angle and the field rings' phase. Their speeds ease, so
     // nothing jumps when the state changes.
-    val sparkSpeed by animateFloatAsState(if (busy || moving) 300f else 60f, tween(900), label = "sparkSpeed")
-    val fieldSpeed = 0.22f + 0.55f * activity.coerceIn(0f, 1f)
-    val speeds by rememberUpdatedState(sparkSpeed to fieldSpeed)
+    val sparkSpeed by discFloat(still, if (busy || moving) 300f else 60f, tween(900), "sparkSpeed")
+    val fieldSpeed by rememberUpdatedState(0.22f + 0.55f * activity.coerceIn(0f, 1f))
     var spark by remember { mutableFloatStateOf(-90f) }
     var field by remember { mutableFloatStateOf(0f) }
-    val animating = !still && (busy || up || moving || sparkAlpha > 0f || fieldAlpha > 0f)
-    LaunchedEffect(animating) {
-        if (!animating) return@LaunchedEffect
-        var last = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (last != 0L) {
-                    val dt = (now - last) / 1_000_000_000f
-                    spark = (spark + speeds.first * dt) % 360f
-                    field = (field + speeds.second * dt) % 1f
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (!still && (busy || moving || (up && activity > 0f))) {
+        LaunchedEffect(lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var last = 0L
+                while (true) {
+                    withFrameNanos { now ->
+                        if (last != 0L) {
+                            val dt = (now - last) / 1_000_000_000f
+                            if (sparkAlpha > 0f || arcAlpha > 0f) spark = (spark + sparkSpeed * dt) % 360f
+                            field = (field + fieldSpeed * dt) % 1f
+                        }
+                        last = now
+                    }
                 }
-                last = now
             }
         }
     }
 
-    val dim by animateFloatAsState(if (enabled) 1f else 0.5f, tween(300), label = "dim")
+    val dim by discFloat(still, if (enabled) 1f else 0.5f, tween(300), "dim")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val press by animateFloatAsState(if (pressed) 0.94f else 1f, Motion.press(), label = "press")
+    val press by discFloat(still, if (pressed && !still) 0.94f else 1f, Motion.press(), "press")
     // The remote's focus (TV, keyboard): a ring round the disc. A tap never focuses it.
     val focused by interaction.collectIsFocusedAsState()
-    val focusShown by animateFloatAsState(if (focused) 1f else 0f, tween(180), label = "focusRing")
+    val focusShown by discFloat(still, if (focused) 1f else 0f, tween(180), "focusRing")
     val focusColor = MaterialTheme.colorScheme.primary
 
     val description = when {
-        busy || moving -> stringResource(R.string.home_disc_busy)
+        draining -> stringResource(R.string.home_state_disconnecting)
+        busy || working -> stringResource(R.string.home_disc_busy)
+        moving -> stringResource(R.string.home_disc_turn_off)
         connected -> stringResource(R.string.home_disc_turn_off)
         else -> stringResource(R.string.home_disc_turn_on)
     }
@@ -250,20 +256,18 @@ fun PowerButton(
             .graphicsLayer { translationX = shake.value.dp.toPx() }
     ) {
         // Around the disc: its shadow, the field rings, the connect ring and the spark.
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().drawWithCache {
+            val disc = this.size.minDimension * DISC / 2
+            val shadowCenter = Offset(this.size.width / 2, this.size.height / 2 + disc * 0.12f)
+            val shadow = Brush.radialGradient(
+                listOf(Color.Black.copy(alpha = 0.5f), Color.Transparent),
+                center = shadowCenter, radius = disc * 1.25f
+            )
+            onDrawBehind { drawCircle(shadow, disc * 1.25f, shadowCenter) }
+        }) {
             val c = center
             val outer = this.size.minDimension / 2
             val disc = outer * DISC
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color.Black.copy(alpha = 0.5f), Color.Transparent),
-                    center = c + Offset(0f, disc * 0.12f),
-                    radius = disc * 1.25f
-                ),
-                radius = disc * 1.25f,
-                center = c + Offset(0f, disc * 0.12f)
-            )
 
             if (fieldAlpha > 0f) {
                 for (i in 0 until RINGS) {
@@ -318,8 +322,11 @@ fun PowerButton(
         Canvas(
             Modifier
                 .size(size * DISC)
-                .scale(press)
-                .graphicsLayer { alpha = dim }
+                .graphicsLayer {
+                    scaleX = press
+                    scaleY = press
+                    alpha = dim
+                }
                 .clip(CircleShape)
                 .semantics { contentDescription = description }
                 .pointerInput(Unit) {
@@ -350,15 +357,20 @@ fun PowerButton(
             val c = Offset(r, r)
             val from = Offset(origin.x * this.size.width, origin.y * this.size.height)
             // At 1 the solid part of the patina reaches the far edge, wherever it started.
-            val front = patina.value * (hypot(from.x - c.x, from.y - c.y) + r * (1f + EDGE))
+            val distance = hypot(from.x - c.x, from.y - c.y)
+            val front = patina.value * (distance + r * (1f + EDGE))
 
-            drawCopper(c, r)
-            if (front > 1f) drawPatina(c, r, from, front)
+            if (patina.value == 1f) {
+                drawPatinaFill(c, r)
+            } else {
+                drawCopper(c, r)
+                if (front > 1f) drawPatina(c, r, from, front)
+            }
             drawSpecks(specks, c, r, from, front)
             drawBand(c, r)
 
             // The mark turns patina-dark once the green has passed the middle.
-            val passed = ((front - hypot(from.x - c.x, from.y - c.y)) / (r * 0.35f)).coerceIn(0f, 1f)
+            val passed = ((front - distance) / (r * 0.35f)).coerceIn(0f, 1f)
             drawPowerMark(c, r, lerp(Metals.copperInk, Metals.patinaInk, passed))
 
             if (oxide.value > 0f) {
@@ -368,6 +380,10 @@ fun PowerButton(
         }
     }
 }
+
+@Composable
+private fun discFloat(still: Boolean, targetValue: Float, animationSpec: FiniteAnimationSpec<Float>, label: String) =
+    if (still) rememberUpdatedState(targetValue) else animateFloatAsState(targetValue, animationSpec, label = label)
 
 private const val DISC = 0.62f
 private const val RINGS = 3
@@ -417,21 +433,25 @@ private fun DrawScope.drawCopper(c: Offset, r: Float) {
     )
 }
 
+private fun DrawScope.drawPatinaFill(c: Offset, r: Float) {
+    drawCircle(
+        brush = Brush.radialGradient(
+            0f to Metals.patinaLight,
+            0.5f to Metals.patina,
+            1f to Metals.patinaDark,
+            center = c + Offset(-r * 0.35f, -r * 0.42f),
+            radius = r * 1.7f
+        ),
+        radius = r,
+        center = c
+    )
+}
+
 /** Patina out to [front] px from [from], with a soft, uneven edge. */
 private fun DrawScope.drawPatina(c: Offset, r: Float, from: Offset, front: Float) {
     drawIntoCanvas { canvas ->
         canvas.saveLayer(Rect(Offset.Zero, size), Paint())
-        drawCircle(
-            brush = Brush.radialGradient(
-                0f to Metals.patinaLight,
-                0.5f to Metals.patina,
-                1f to Metals.patinaDark,
-                center = c + Offset(-r * 0.35f, -r * 0.42f),
-                radius = r * 1.7f
-            ),
-            radius = r,
-            center = c
-        )
+        drawPatinaFill(c, r)
         val soft = (r * EDGE / front).coerceIn(0f, 0.9f)
         drawRect(
             brush = Brush.radialGradient(
@@ -542,6 +562,7 @@ private fun DrawScope.drawRim(c: Offset, r: Float) {
 private fun DrawScope.drawSpark(c: Offset, orbit: Float, angle: Float, alpha: Float) {
     val steps = 28
     val span = 120f
+    val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
     for (i in 0 until steps) {
         val a = angle - 90f - span * (i + 1) / steps
         drawArc(
@@ -551,7 +572,7 @@ private fun DrawScope.drawSpark(c: Offset, orbit: Float, angle: Float, alpha: Fl
             useCenter = false,
             topLeft = Offset(c.x - orbit, c.y - orbit),
             size = Size(orbit * 2, orbit * 2),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            style = stroke
         )
     }
     val rad = ((angle - 90f) * PI / 180f).toFloat()
@@ -613,18 +634,20 @@ fun ConnectionHeadline(
         state == VpnConnectionState.ERROR -> stringResource(R.string.home_caption_try_again)
         else -> idleCaption
     }
-    val titleColor by animateColorAsState(
-        when {
-            moving -> scheme.primary
-            state == VpnConnectionState.CONNECTED -> palette.good
-            state == VpnConnectionState.ERROR -> palette.poor
-            else -> scheme.onBackground
-        },
-        tween(600),
-        label = "titleColor"
-    )
+    val instant = rememberReducedMotion() || state == VpnConnectionState.ERROR ||
+        (state == VpnConnectionState.DISCONNECTED && phaseCaption.isBlank())
+    val titleTarget = when {
+        moving -> scheme.primary
+        state == VpnConnectionState.CONNECTED -> palette.good
+        state == VpnConnectionState.ERROR -> palette.poor
+        else -> scheme.onBackground
+    }
+    val titleColor by if (instant) rememberUpdatedState(titleTarget)
+        else animateColorAsState(titleTarget, tween(600), label = "titleColor")
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        AnimatedContent(
+        if (instant) {
+            Text(title, style = MaterialTheme.typography.headlineMedium, color = titleColor)
+        } else AnimatedContent(
             targetState = title,
             transitionSpec = {
                 (slideInVertically { it / 2 } + fadeIn()) togetherWith
@@ -635,26 +658,23 @@ fun ConnectionHeadline(
             Text(text, style = MaterialTheme.typography.headlineMedium, color = titleColor)
         }
         Spacer(Modifier.height(6.dp))
-        AnimatedContent(
-            targetState = caption,
-            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
-            label = "caption"
-        ) { text ->
+        val captionText: @Composable (String) -> Unit = { text ->
             Text(
                 text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.MiddleEllipsis,
                 textAlign = TextAlign.Center
             )
         }
-        AnimatedVisibility(
-            // A tap during the auto pick stops it; during a switch it would turn the VPN off.
-            visible = phaseCaption.isNotBlank() || (state == VpnConnectionState.CONNECTING && !moving),
-            enter = fadeIn(tween(400, delayMillis = 600)) + expandVertically(),
-            exit = fadeOut(tween(160)) + shrinkVertically()
-        ) {
+        if (instant) captionText(caption) else AnimatedContent(
+            targetState = caption,
+            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+            label = "caption"
+        ) { captionText(it) }
+        val cancellable = phaseCaption.isNotBlank() || (state == VpnConnectionState.CONNECTING && !moving)
+        val cancelHint: @Composable () -> Unit = {
             Text(
                 stringResource(R.string.home_caption_tap_cancels),
                 style = MaterialTheme.typography.labelMedium,
@@ -662,6 +682,13 @@ fun ConnectionHeadline(
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
+        if (instant) {
+            if (cancellable) cancelHint()
+        } else AnimatedVisibility(
+            visible = cancellable,
+            enter = fadeIn(tween(400, delayMillis = 600)) + expandVertically(),
+            exit = fadeOut(tween(160)) + shrinkVertically()
+        ) { cancelHint() }
     }
 }
 
@@ -681,18 +708,17 @@ fun LiveMeter(
         horizontalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         RollingText(uptimeText, figures, scheme.onBackground)
-        val res = screenResources()
-        SpeedLabel(Icons.Rounded.ArrowDownward, formatSpeed(res, traffic.downlinkSpeed), palette.good, figures)
-        SpeedLabel(Icons.Rounded.ArrowUpward, formatSpeed(res, traffic.uplinkSpeed), scheme.primary, figures)
+        SpeedLabel(Icons.Rounded.ArrowDownward, traffic.downlinkSpeed, palette.good, figures)
+        SpeedLabel(Icons.Rounded.ArrowUpward, traffic.uplinkSpeed, scheme.primary, figures)
     }
 }
 
 @Composable
-private fun SpeedLabel(icon: ImageVector, value: String, color: Color, style: TextStyle) {
+private fun SpeedLabel(icon: ImageVector, speed: Long, color: Color, style: TextStyle) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = color, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(3.dp))
-        RollingText(value, style, MaterialTheme.colorScheme.onSurfaceVariant)
+        RollingText(formatSpeed(screenResources(), speed), style, MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -702,14 +728,17 @@ private fun SpeedLabel(icon: ImageVector, value: String, color: Color, style: Te
  */
 @Composable
 fun RollingText(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
-    val still = rememberReducedMotion()
+    if (rememberReducedMotion()) {
+        Text(text, modifier = modifier, style = style, color = color, maxLines = 1)
+        return
+    }
     Row(modifier) {
         text.forEachIndexed { index, char ->
             key(text.length - index) {
                 AnimatedContent(
                     targetState = char,
                     transitionSpec = {
-                        if (!still && targetState.isDigit() && initialState.isDigit()) {
+                        if (targetState.isDigit() && initialState.isDigit()) {
                             (slideInVertically(tween(260)) { it } + fadeIn(tween(260))) togetherWith
                                 (slideOutVertically(tween(260)) { -it } + fadeOut(tween(200))) using
                                 SizeTransform(clip = true)

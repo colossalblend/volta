@@ -5,6 +5,7 @@ import com.ars3nb.volta.desktop.i18n.Res
 import com.ars3nb.volta.core.locale.UiText
 import com.ars3nb.volta.core.ping.NetworkProbe
 import com.ars3nb.volta.core.ping.PingEngine
+import com.ars3nb.volta.core.server.ServerClassifier
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.NetworkRegime
@@ -83,8 +84,9 @@ class AutoBalancer(
             size: Int = RACE_SIZE,
             recentMs: Long = RECENT_MS
         ): List<ServerEntity> {
-            val first = holder?.takeIf { h -> h.failStreak < INSTANT_MAX_FAILS && pool.any { it.id == h.id } }
-            val known = pool
+            val eligible = pool.filter(ServerClassifier::isAutoCandidate)
+            val first = eligible.firstOrNull { it.id == holder?.id && it.failStreak < INSTANT_MAX_FAILS }
+            val known = eligible
                 .filter { it.id != first?.id && it.protocol != ProtocolType.OPENFLUX }
                 .filter { it.isHealthy && it.latencyMs > 0 }
                 .sortedWith(compareBy<ServerEntity> { now - it.lastPingAt > recentMs }.thenBy { it.score })
@@ -152,9 +154,9 @@ class AutoBalancer(
          */
         fun poolFor(servers: List<ServerEntity>, scope: BalancerScope): List<ServerEntity> =
             when (scope) {
-                BalancerScope.ALL -> servers.filter { it.role != ServerRole.AUTO }
-                BalancerScope.NORMAL -> servers.filter { it.role == ServerRole.NORMAL }
-                BalancerScope.BYPASS -> servers.filter { it.role == ServerRole.BYPASS_WHITELIST }
+                BalancerScope.ALL -> servers.filter(ServerClassifier::isAutoCandidate)
+                BalancerScope.NORMAL -> servers.filter { it.role == ServerRole.NORMAL && ServerClassifier.isAutoCandidate(it) }
+                BalancerScope.BYPASS -> servers.filter { it.role == ServerRole.BYPASS_WHITELIST && ServerClassifier.isAutoCandidate(it) }
             }
 
         /**
@@ -199,11 +201,13 @@ class AutoBalancer(
             pool: List<ServerEntity>,
             guessed: Set<Long> = emptySet()
         ): ServerEntity? {
-            val best = ranked.firstOrNull { it.ok }
-                ?: return holder ?: pool.minByOrNull { it.score }
-            val holderRank = holder?.let { h -> ranked.firstOrNull { it.server.id == h.id } }
+            val eligible = pool.filter(ServerClassifier::isAutoCandidate).associateBy { it.id }
+            val allowed = ranked.filter { it.server.id in eligible && ServerClassifier.isAutoCandidate(it.server) }
+            val best = allowed.firstOrNull { it.ok }
+                ?: return eligible[holder?.id] ?: eligible.values.minByOrNull { it.score }
+            val holderRank = holder?.let { h -> allowed.firstOrNull { it.server.id == h.id } }
             if (holderRank == null || !holderRank.ok) return best.server
-            val challenger = ranked.firstOrNull {
+            val challenger = allowed.firstOrNull {
                 it.ok && (it.server.id == holderRank.server.id || it.server.id !in guessed)
             } ?: return holderRank.server
             return when {
@@ -285,12 +289,12 @@ class AutoBalancer(
          */
         instant: Boolean = true
     ): Decision {
-        val dialable = servers.filter { ConfigBuilder.canDial(it) }
+        val dialable = poolFor(servers, scope).filter { ConfigBuilder.canDial(it) }
         if (dialable.isEmpty()) {
             return empty(
                 scope,
                 NetworkRegime.UNKNOWN,
-                current,
+                null,
                 text(
                     if (servers.isEmpty()) R.string.servers_balancer_no_servers
                     else R.string.servers_balancer_none_dialable
@@ -314,7 +318,7 @@ class AutoBalancer(
                 return Decision(
                     scope = scope,
                     regime = NetworkRegime.BLOCKED,
-                    selected = current,
+                    selected = dialable.firstOrNull { it.id == current?.id },
                     previous = current,
                     switched = false,
                     ranked = emptyList(),

@@ -73,6 +73,7 @@ data class SweepBoard(
     fun record(id: Long, result: PingResult): SweepBoard {
         if (!running || id !in ids) return this
         val before = results[id]
+        if (before != null && !before.pending && result.timestamp < before.at) return this
         val now = LiveCheck.of(result)
         val okDelta = (if (now.ok) 1 else 0) - (if (before?.ok == true) 1 else 0)
         return copy(results = results + (id to now), ok = ok + okDelta)

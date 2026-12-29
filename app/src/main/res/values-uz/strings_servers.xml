@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">Avval tezlari</string>
     <string name="servers_sort_name">Nomi boʻyicha</string>
     <string name="servers_sort_subscription">Obuna boʻyicha</string>
+    <string name="servers_sort_stability">Avval eng barqarorlari</string>
+    <string name="servers_filter_ai">SI belgisi bor</string>
+    <string name="servers_filter_no_ai">SI belgisi yoʻq</string>
+    <string name="servers_filter_gaming">Oʻyinlar</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">Protokol</string>
+    <string name="servers_filter_transport">Transport</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">Server amallari</string>

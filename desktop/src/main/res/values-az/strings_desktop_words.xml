@@ -40,7 +40,7 @@
     <string name="d_howToPick">Serveri necə seçmək</string>
     <string name="d_autoConnectHint">Volta açılan kimi VPN-i qoş.</string>
     <string name="d_systemProxyTitle">Windows sistem proksisi</string>
-    <string name="d_systemProxyHint">Brauzerlər və əksər proqramlar VPN-dən keçir. Proqramları proksiyə əllə yönləndirmək üçün söndürün.</string>
+    <string name="d_systemProxyHint">Yalnız Windows proksi parametrlərindən istifadə edən proqramlara təsir edir. Hər proqramı ayrıca ayarlamaq üçün söndürün.</string>
     <string name="d_localPortsLine">Volta proksisi: HTTP 127.0.0.1:%1$s və SOCKS5 127.0.0.1:%2$s</string>
     <string name="d_autostartTitle">Windows ilə başla</string>
     <string name="d_autostartHint">Sistemə girəndə Volta trey-də kiçildilmiş açılır.</string>
@@ -54,6 +54,6 @@
     <string name="d_dataFolderHint">Abunəliklər, ayarlar və nüvənin jurnalı</string>
     <string name="d_trayOpen">Volta-nı aç</string>
     <string name="d_trayExit">Çıxış</string>
-    <string name="d_trayTooltipOn">Volta — qorunur: %1$s</string>
+    <string name="d_trayTooltipOn">Volta — Qoşulub: %1$s</string>
     <string name="d_trayTooltipOff">Volta — söndürülüb</string>
 </resources>

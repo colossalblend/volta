@@ -56,19 +56,19 @@ object IpChecker {
         // The first answer with a country wins; one with only the address is kept in
         // case nothing better arrives.
         var addressOnly: IpInfo? = null
-        val best = withTimeoutOrNull(DEADLINE_MS) {
-            var found: IpInfo? = null
-            repeat(endpoints.size) {
-                if (found != null) return@repeat
-                val info = answers.receive()
-                if (info != null && info.ip.isNotBlank()) {
-                    if (info.country.isNotBlank()) found = info
-                    else if (addressOnly == null) addressOnly = info
+        val best = try {
+            withTimeoutOrNull(DEADLINE_MS) {
+                repeat(endpoints.size) {
+                    val info = answers.receive() ?: return@repeat
+                    if (info.ip.isBlank()) return@repeat
+                    if (info.country.isNotBlank()) return@withTimeoutOrNull info
+                    if (addressOnly == null) addressOnly = info
                 }
+                null
             }
-            found
+        } finally {
+            scope.cancel()
         }
-        scope.cancel()
         return best ?: addressOnly ?: IpInfo(queriedAt = System.currentTimeMillis())
     }
 
@@ -77,6 +77,8 @@ object IpChecker {
         return try {
             connection.connectTimeout = 4_000
             connection.readTimeout = 4_000
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
             connection.setRequestProperty("User-Agent", "Volta/1.0 (Windows)")
             connection.setRequestProperty("Accept", "application/json")
             if (connection.responseCode !in 200..299) null

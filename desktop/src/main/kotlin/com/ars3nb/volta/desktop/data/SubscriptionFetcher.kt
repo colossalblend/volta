@@ -1,15 +1,21 @@
 package com.ars3nb.volta.desktop.data
 
 import com.ars3nb.volta.core.parser.ConfigParser
+import com.ars3nb.volta.core.routing.GeoDatabase
 import com.ars3nb.volta.desktop.i18n.I18n
+import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.util.concurrent.CancellationException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Downloads a subscription the way the Android app does: the same User-Agent shape and
@@ -35,69 +41,41 @@ object SubscriptionFetcher {
     }
 
     /** Pasted content rather than an address: returned as it is. */
-    private fun isInlineContent(url: String): Boolean =
+    internal fun isInlineContent(url: String): Boolean =
         url.startsWith("data:") ||
             url.contains(Regex("(?i)(vless|vmess|trojan|ss|socks5?|hysteria2|hy2|wireguard)://")) ||
             url.startsWith("{") || url.startsWith("[") || url.contains("\n")
 
-    /**
-     * @param viaHttpPort the tunnel's local HTTP proxy, for a second try through the VPN.
-     */
+    internal fun proxyFor(disconnected: Boolean, exitPort: Int?): Proxy? = when {
+        disconnected && exitPort == null -> Proxy.NO_PROXY
+        !disconnected && exitPort != null && exitPort in 1..65535 ->
+            Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", exitPort))
+        else -> null
+    }
+
     fun fetch(
         url: String,
         userAgent: String,
         appVersion: String,
         hwid: String?,
-        viaHttpPort: Int? = null
+        exitPort: Int? = null,
+        current: () -> Boolean = { true }
     ): Fetched {
         val normalized = normalizeUrl(url)
         if (isInlineContent(normalized)) return Fetched(normalized.removePrefix("data:"))
 
-        val proxy = viaHttpPort?.let { Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", it)) } ?: Proxy.NO_PROXY
-        val connection = try {
-            URI(normalized).toURL().openConnection(proxy) as HttpURLConnection
-        } catch (e: Exception) {
-            throw FetchException(I18n.s.errNotRecognized)
+        val headers = buildMap {
+            put("User-Agent", userAgent.trim().ifBlank { DEFAULT_USER_AGENT })
+            put("x-device-os", "Windows")
+            put("x-ver-os", System.getProperty("os.version").orEmpty())
+            put("x-device-model", System.getProperty("os.name").orEmpty().ifBlank { "PC" })
+            put("x-app-version", appVersion)
+            if (!hwid.isNullOrBlank()) put("x-hwid", hwid)
         }
-        try {
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = true
-            connection.useCaches = false
-            connection.setRequestProperty("User-Agent", userAgent.trim().ifBlank { DEFAULT_USER_AGENT })
-            connection.setRequestProperty("x-device-os", "Windows")
-            connection.setRequestProperty("x-ver-os", System.getProperty("os.version").orEmpty())
-            connection.setRequestProperty("x-device-model", System.getProperty("os.name").orEmpty().ifBlank { "PC" })
-            connection.setRequestProperty("x-app-version", appVersion)
-            connection.setRequestProperty("Accept", "*/*")
-            if (!hwid.isNullOrBlank()) connection.setRequestProperty("x-hwid", hwid)
-
-            val code = try {
-                connection.responseCode
-            } catch (e: UnknownHostException) {
-                throw FetchException(I18n.s.errNoNet)
-            } catch (e: SocketTimeoutException) {
-                throw FetchException(I18n.s.errTimeout)
-            } catch (e: SSLException) {
-                throw FetchException(I18n.s.errTls)
-            } catch (e: IOException) {
-                throw FetchException(I18n.s.errLoad)
-            }
-            if (code !in 200..299) throw FetchException(I18n.s.errHttp(code))
-
-            val body = try {
-                connection.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }.removePrefix("﻿")
-            } catch (e: SocketTimeoutException) {
-                throw FetchException(I18n.s.errTimeout)
-            } catch (e: IOException) {
-                throw FetchException(I18n.s.errLoad)
-            }
+        return request(normalized, exitPort, current, headers) { fields, bytes ->
+            val body = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
             if (body.isBlank()) throw FetchException(I18n.s.errEmpty)
-
-            fun header(name: String): String =
-                connection.headerFields.entries
-                    .firstOrNull { (k, _) -> k != null && k.equals(name, ignoreCase = true) }
-                    ?.value?.firstOrNull().orEmpty()
+            fun header(name: String): String = fields[name].orEmpty()
 
             val title = header("profile-title").ifBlank { titleFromContentDisposition(header("content-disposition")) }
             val userInfo = header("subscription-userinfo")
@@ -113,10 +91,125 @@ object SubscriptionFetcher {
                 header("profile-web-page-url").takeIf { it.isNotBlank() }
                     ?.let { appendLine("#profile-web-page-url: $it") }
             }
-            return Fetched(body = extra + body, routingHeader = routing)
-        } finally {
-            connection.disconnect()
+            Fetched(body = extra + body, routingHeader = routing)
         }
+    }
+
+    internal fun downloadGeo(url: String, target: File, exitPort: Int?, current: () -> Boolean) {
+        request(url, exitPort, current, mapOf("User-Agent" to DEFAULT_USER_AGENT)) { _, bytes ->
+            GeoDatabase.copy(bytes.inputStream(), bytes.size.toLong(), target)
+        }
+    }
+
+    // A new socket for every hop: a cached direct connection must never be reused by
+    // an exit request. SOCKS resolves the panel name remotely, before TLS verification.
+    private fun <T> request(url: String, exitPort: Int?, current: () -> Boolean, headers: Map<String, String>,
+                            consume: (Map<String, String>, ByteArray) -> T): T {
+        fun guard() { if (!current()) throw CancellationException("Subscription route changed") }
+        guard()
+        val proxy = proxyFor(exitPort == null, exitPort) ?: throw FetchException(I18n.s.errLoad)
+        try {
+            var uri = URI(url)
+            repeat(6) {
+                guard()
+                val host = uri.host ?: throw FetchException(I18n.s.errNotRecognized)
+                val tls = uri.scheme.equals("https", true)
+                if (!tls && !(headers.containsKey("x-device-os") && exitPort == null && uri.scheme == "http" && host == "127.0.0.1"))
+                    throw FetchException(I18n.s.errHttps)
+                val port = if (uri.port != -1) uri.port else if (tls) 443 else 80
+                Socket(proxy).use { raw ->
+                    val target = if (exitPort == null) InetSocketAddress(host, port)
+                        else InetSocketAddress.createUnresolved(host, port)
+                    guard()
+                    raw.soTimeout = 30_000
+                    raw.connect(target, 15_000)
+                    guard()
+                    val socket = if (!tls) raw else {
+                        val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                            .createSocket(raw, host, port, true) as SSLSocket
+                        ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                        ssl.startHandshake()
+                        ssl
+                    }
+                    socket.use {
+                        val path = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { q -> "?$q" } ?: "")
+                        val request = buildString {
+                            append("GET $path HTTP/1.1\r\nHost: $host${if (uri.port == -1) "" else ":$port"}\r\n")
+                            for ((key, value) in headers) {
+                                require('\r' !in value && '\n' !in value)
+                                append("$key: $value\r\n")
+                            }
+                            append("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+                        }.toByteArray(Charsets.UTF_8)
+                        guard()
+                        socket.getOutputStream().write(request)
+                        val input = socket.getInputStream().buffered()
+                        val code = input.line().split(' ').getOrNull(1)?.toIntOrNull() ?: throw IOException()
+                        val fields = mutableMapOf<String, String>()
+                        var budget = 65536
+                        while (true) {
+                            val line = input.line()
+                            if (line.isEmpty()) break
+                            budget -= line.length
+                            require(budget >= 0 && ':' in line)
+                            fields[line.substringBefore(':').lowercase()] = line.substringAfter(':').trim()
+                        }
+                        guard()
+                        if (code in setOf(301, 302, 303, 307, 308)) {
+                            val next = uri.resolve(fields.getValue("location"))
+                            require(next.scheme == uri.scheme && next.rawAuthority == uri.rawAuthority)
+                            uri = next
+                            return@repeat
+                        }
+                        if (code != 200) throw FetchException(I18n.s.errHttp(code))
+                        val bytes = input.body(fields)
+                        guard()
+                        val result = consume(fields, bytes)
+                        guard()
+                        return result
+                    }
+                }
+            }
+            throw FetchException(I18n.s.errLoad)
+        } catch (e: CancellationException) { throw e }
+        catch (e: FetchException) { throw e }
+        catch (e: Exception) {
+            guard()
+            throw FetchException(when (e) {
+                is UnknownHostException -> I18n.s.errNoNet
+                is SocketTimeoutException -> I18n.s.errTimeout
+                is SSLException -> I18n.s.errTls
+                else -> I18n.s.errLoad
+            })
+        }
+    }
+
+    private fun InputStream.line(): String = buildString {
+        while (length < 16384) {
+            val c = read()
+            if (c < 0) throw IOException()
+            if (c == 10) return@buildString
+            if (c != 13) append(c.toChar())
+        }
+        throw IOException()
+    }
+
+    private fun InputStream.body(fields: Map<String, String>): ByteArray {
+        val limit = 64 * 1024 * 1024
+        if (fields["transfer-encoding"].equals("chunked", true)) {
+            val out = java.io.ByteArrayOutputStream()
+            while (true) {
+                val size = line().substringBefore(';').trim().toInt(16)
+                if (size == 0) return out.toByteArray()
+                require(size in 1..(limit - out.size()))
+                val chunk = readNBytes(size)
+                require(chunk.size == size && line().isEmpty())
+                out.write(chunk)
+            }
+        }
+        val size = fields["content-length"]?.toInt()
+        require(size == null || size in 0..limit)
+        return readNBytes(size ?: (limit + 1)).also { require(it.size <= limit && (size == null || size == it.size)) }
     }
 
     fun titleFromContentDisposition(cd: String): String {

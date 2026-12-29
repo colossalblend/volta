@@ -1,9 +1,13 @@
 package com.ars3nb.volta.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.room.withTransaction
+import com.ars3nb.volta.core.gemini.GeminiAccess
+import com.ars3nb.volta.core.gemini.GeminiChecks
 import com.ars3nb.volta.R
 import com.ars3nb.volta.core.HwidProvider
 import com.ars3nb.volta.core.balancer.AutoBalancer
@@ -59,6 +63,8 @@ import com.ars3nb.volta.data.model.matches
 import com.ars3nb.volta.data.prefs.AppPreferences
 import com.ars3nb.volta.data.prefs.DesignTheme
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -82,6 +88,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -97,6 +104,18 @@ import okhttp3.Request
 import okhttp3.Response
 
 internal data class RepositoryRoute(val generation: Long, val key: String?)
+
+internal fun RepositoryStamp.subscriptionProxy(current: RepositoryStamp, ready: Boolean): Proxy? = when {
+    !ready || this != current || route.key == null -> null
+    state == VpnConnectionState.CONNECTED && liveId > 0 && since > 0 ->
+        Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", ConfigBuilder.EXIT_CHECK_PORT))
+    // The service retains the last server id after disconnect.
+    state == VpnConnectionState.DISCONNECTED && since == 0L -> Proxy.NO_PROXY
+    else -> null
+}
+
+internal fun RepositoryStamp.canCompareDirect(busy: Boolean, unrestricted: Boolean) =
+    state == VpnConnectionState.DISCONNECTED && since == 0L && route.key != null && !busy && unrestricted
 
 internal data class RepositoryStamp(
     val attempt: Long,
@@ -138,6 +157,9 @@ class VoltaRepository(private val context: Context) {
     private val serverDao = db.serverDao()
     private val routingDao = db.routingDao()
     private val geoData = GeoDataManager(context.filesDir)
+    private val geoRequests = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+    private val verifiedGemini = MutableStateFlow<RepositoryStamp?>(null)
+    @Volatile private var awaitingTunnelStart = false
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -145,16 +167,18 @@ class VoltaRepository(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    /**
-     * The same client routed through the running tunnel's HTTP inbound. When the local
-     * network blocks a provider's panel (typical on a whitelisted LTE), Happ and Hiddify
-     * retry the subscription through the VPN; so do we.
-     */
-    private val tunnelHttp: OkHttpClient by lazy {
-        http.newBuilder()
-            .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", LOCAL_HTTP_PORT)))
-            .build()
-    }
+    private fun subscriptionClient(proxy: Proxy, current: () -> Boolean) = http.newBuilder()
+        .proxy(proxy)
+        .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .retryOnConnectionFailure(false)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val origin = chain.call().request().url
+            if (!current() || request.url.host != origin.host || request.url.port != origin.port ||
+                request.url.scheme != origin.scheme) throw IOException("Subscription route changed")
+            chain.proceed(request)
+        }.build()
 
     /** Serialises connect requests from the button, the tiles, boot and Always-on. */
     private val connectMutex = kotlinx.coroutines.sync.Mutex()
@@ -272,7 +296,17 @@ class VoltaRepository(private val context: Context) {
             connectWithMode()
         }
         // A node that passed the post-connect check is remembered for its group.
-        VoltaVpnService.healthyListener = { id -> rememberHealthy(id) }
+        VoltaVpnService.healthyListener = { id ->
+            val checked = stamp()
+            if (checked.state == VpnConnectionState.CONNECTED && checked.liveId == id && checked.since > 0) {
+                verifiedGemini.value = checked
+            }
+            try {
+                rememberHealthy(id)
+            } finally {
+                if (checked == stamp()) geminiRevision.update { it + 1 }
+            }
+        }
         // A node picked by hand that didn't carry traffic: back to the one before it.
         VoltaVpnService.revertProvider = { failedId, backId -> planForRevert(failedId, backId) }
     }
@@ -400,17 +434,26 @@ class VoltaRepository(private val context: Context) {
         id
     }
 
-    suspend fun refreshSubscription(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun refreshSubscription(id: Long) = refreshSubscription(id, stamp())
+
+    private suspend fun refreshSubscription(id: Long, start: RepositoryStamp) = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()[Job]
+        val token = Any()
+        geoRequests[id] = token
         val sub = subDao.getById(id) ?: return@withContext
+        fun current() = job?.isActive == true && geoRequests[id] === token && start == stamp() &&
+            idleForGemini() && online() && when (start.state) {
+                VpnConnectionState.DISCONNECTED -> unrestrictedNetwork()
+                VpnConnectionState.CONNECTED -> !stopping
+                else -> false
+            } && start == stamp()
         val fetched = try {
-            fetchSubscriptionResilient(sub.url, sub.userAgent)
+            fetchSubscription(sub.url, sub.userAgent, sub.hwidEnabled, start, ::current)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // A hidden link must not leak through an error text ("…host sub.example…").
-            // Volta's own texts carry no address.
-            if (sub.urlHidden && e !is UiTextException) throw IllegalStateException(concealAddress(e.message, sub.url))
-            throw e
+            if (e is UiTextException) throw e
+            fail(R.string.home_err_subscription_download)
         }
         val body = fetched.body
         val parsed = ConfigParser.parseSubscriptionBody(body, subscriptionId = id)
@@ -446,9 +489,13 @@ class VoltaRepository(private val context: Context) {
             else -> parsed.routingJson
         }
 
+        if (subDao.getById(id) != sub || geoRequests[id] !== token) return@withContext
+        if (fetched.remote && !current()) throw CancellationException("Subscription route changed")
         var boundProfileId = sub.routingProfileId
         if (routing != null && routing.rules.isNotEmpty()) {
-            val profileId = applySubscriptionRouting(id, displayName, routing)
+            val profileId = applySubscriptionRouting(id, displayName, routing, token, start) {
+                !fetched.remote || current()
+            } ?: return@withContext
             // Auto-bind only when the user has not chosen something else for this
             // subscription; an explicit choice is never overwritten by a refresh.
             if (boundProfileId == 0L) boundProfileId = profileId
@@ -461,10 +508,11 @@ class VoltaRepository(private val context: Context) {
         }
 
         // Merge against the latest selection, not the one before the HTTP request.
+        if (fetched.remote && !current()) throw CancellationException("Subscription route changed")
         changeSelection {
             val rules = policy()
             db.withTransaction {
-                if (subDao.getById(id)?.url != sub.url) return@withTransaction
+                if (subDao.getById(id)?.url != sub.url || geoRequests[id] !== token) return@withTransaction
                 val old = serverDao.getSelected()
                 val incoming = ServerClassifier.mergeProviderUpdate(
                     serverDao.getBySubscription(id), parsed.servers, id, sub.serverTypes
@@ -504,11 +552,23 @@ class VoltaRepository(private val context: Context) {
     private suspend fun applySubscriptionRouting(
         subscriptionId: Long,
         displayName: String,
-        routing: HappRoutingParser.ParsedRouting
-    ): Long {
+        routing: HappRoutingParser.ParsedRouting,
+        token: Any,
+        start: RepositoryStamp,
+        subscriptionCurrent: () -> Boolean
+    ): Long? {
         // Name and description are stored with the set, in the language it was made in.
         val profileName = routing.name.ifBlank { context.getString(R.string.home_routing_rules_name, displayName) }
         val existing = routingDao.getBySubscription(subscriptionId)
+        val job = currentCoroutineContext()[Job]
+        fun current() = job?.isActive == true && geoRequests[subscriptionId] === token && subscriptionCurrent()
+        fun routeCurrent() = current() && start == stamp() && online() && idleForGemini() &&
+            when (start.state) {
+                VpnConnectionState.CONNECTED -> verifiedGemini.value == start && !stopping
+                VpnConnectionState.DISCONNECTED -> start.since == 0L && unrestrictedNetwork()
+                else -> false
+            }
+        if (!current()) return null
 
         // A refresh replaces the provider's rules but must not erase what the user added
         // or edited on top of them — those are kept and stay first in the list.
@@ -551,20 +611,28 @@ class VoltaRepository(private val context: Context) {
                 entity.copy(geoUpdatedAt = 0)
             }
 
-            geoData.isStale(subscriptionId, entity, existing) &&
-                (geoData.download(subscriptionId, entity) ||
-                    (isConnected() && geoData.download(subscriptionId, entity, tunnelHttp))) ->
+            geoData.isStale(subscriptionId, entity, existing) && start.subscriptionProxy(stamp(), routeCurrent())?.let { proxy ->
+                geoData.download(subscriptionId, entity,
+                    client = subscriptionClient(proxy, ::routeCurrent), isCurrent = ::routeCurrent)
+            } == true ->
                 entity.copy(geoUpdatedAt = System.currentTimeMillis())
 
             else -> entity
         }
 
-        return if (existing != null) {
-            routingDao.update(withGeo)
-            existing.id
-        } else {
-            routingDao.insert(withGeo)
+        return db.withTransaction {
+            if (routingDao.getBySubscription(subscriptionId) != existing || !current()) return@withTransaction null
+            if (existing != null) {
+                routingDao.update(withGeo)
+                existing.id
+            } else routingDao.insert(withGeo)
         }
+    }
+
+    suspend fun rollback(subscriptionId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (routingDao.getBySubscription(subscriptionId) == null) return@withContext false
+        geoRequests.remove(subscriptionId)
+        geoData.rollback(subscriptionId).also { if (it) revokeGemini() }
     }
 
     /** A body made of full Xray configs (v2rayNG-style JSON subscription). */
@@ -578,6 +646,7 @@ class VoltaRepository(private val context: Context) {
     }
 
     suspend fun deleteSubscription(id: Long) = withContext(Dispatchers.IO) {
+        geoRequests.remove(id)
         changeSelection {
             db.withTransaction {
                 routingDao.getBySubscription(id)?.let { subDao.unbindRoutingProfile(it.id) }
@@ -606,6 +675,7 @@ class VoltaRepository(private val context: Context) {
                 nameLocked = name.trim().isNotBlank(),
                 url = normalized
             )
+            geoRequests.remove(id)
             subDao.update(updated)
             if (updated.url != current.url) {
                 try {
@@ -927,6 +997,7 @@ class VoltaRepository(private val context: Context) {
     /** Binds a routing profile to one subscription; rejects another subscription's profile. */
     suspend fun bindSubscriptionRouting(subscriptionId: Long, profileId: Long) =
         withContext(Dispatchers.IO) {
+            geoRequests.remove(subscriptionId)
             if (profileId == 0L) {
                 subDao.bindRoutingProfile(subscriptionId, 0)
                 return@withContext
@@ -943,12 +1014,14 @@ class VoltaRepository(private val context: Context) {
     suspend fun saveRoutingProfile(profile: RoutingProfileEntity): Long =
         if (profile.id == 0L) routingDao.insert(profile)
         else {
+            profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
             routingDao.update(profile)
             profile.id
         }
 
     suspend fun updateRoutingRules(profileId: Long, rules: List<RoutingRuleDto>) {
         val p = routingDao.getById(profileId) ?: return
+        p.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(
             p.copy(
                 rulesJson = RoutingEngine.serializeRules(rules),
@@ -960,11 +1033,13 @@ class VoltaRepository(private val context: Context) {
     suspend fun renameRoutingProfile(profileId: Long, name: String) {
         val profile = routingDao.getById(profileId) ?: return
         if (profile.isBuiltIn || name.isBlank()) return
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(profile.copy(name = name.trim(), updatedAt = System.currentTimeMillis()))
     }
 
     suspend fun setRoutingProviderRules(profileId: Long, enabled: Boolean) {
         val profile = routingDao.getById(profileId) ?: return
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(
             profile.copy(useProviderRules = enabled, updatedAt = System.currentTimeMillis())
         )
@@ -972,6 +1047,7 @@ class VoltaRepository(private val context: Context) {
 
     suspend fun setRoutingDns(profileId: Long, remote: String, domestic: String) {
         val profile = routingDao.getById(profileId) ?: return
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(
             profile.copy(
                 remoteDns = remote.trim(),
@@ -983,6 +1059,7 @@ class VoltaRepository(private val context: Context) {
 
     suspend fun deleteRoutingProfile(profile: RoutingProfileEntity) = withContext(Dispatchers.IO) {
         if (profile.isBuiltIn) return@withContext
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         subDao.unbindRoutingProfile(profile.id)
         routingDao.delete(profile)
         if (routingDao.getActive() == null) {
@@ -1027,6 +1104,77 @@ class VoltaRepository(private val context: Context) {
     // The short monitor also orders synchronous stop/invalidate against the final service
     // command. Never suspend under it. The coroutine mutex protects DB/plan preparation.
     private val gate = Any()
+    private val geminiRevision = MutableStateFlow(0L)
+    @Volatile private var geminiChecks: GeminiChecks? = null
+    @Volatile private var geminiPath: RepositoryStamp? = null
+    @Volatile private var geminiConfig = 0L
+
+    private fun revokeGemini() {
+        geminiPath = null
+        geminiChecks?.updateAccess(null)
+        geminiRevision.update { it + 1 }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unrestrictedNetwork(): Boolean = try {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val active = cm?.activeNetwork
+        val networks = cm?.allNetworks.orEmpty()
+        val always = alwaysOn.value
+        cm != null && active != null && active in networks && cm.defaultProxy == null &&
+            always?.on != true && always?.lockdown != true &&
+            cm.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true &&
+            networks.all { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@all false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } && active == cm.activeNetwork
+    } catch (_: RuntimeException) { false }
+
+    private fun idleForGemini() = !awaitingTunnelStart && !autoPicking.value && _pendingSwitch.value == null &&
+        VoltaVpnService.switching.value == null && !VoltaVpnService.tunnelCheckInProgress
+
+    internal fun observeGemini(scope: CoroutineScope, checks: GeminiChecks) {
+        geminiChecks = checks
+        checks.routeCurrent = { access ->
+            val now = stamp()
+            geminiPath == now && access.attemptId == revision && access.configurationGeneration == geminiConfig &&
+                idleForGemini() && online() && if (access.serverId == null) {
+                    now.canCompareDirect(false, unrestrictedNetwork())
+                } else verifiedGemini.value == now && !stopping
+        }
+        val connection = combine(vpnState, liveServerId, connectedSince, switching, autoPicking) { state, id, since, move, picking ->
+            listOf(state, id, since, move, picking)
+        }
+        val selection = combine(connectMode, simpleMode, autoSubscription, autoBySubscription, alwaysOn) { mode, simple, sub, limit, always ->
+            listOf(mode, simple, sub, limit, always)
+        }.distinctUntilChanged()
+        val config = combine(subscriptions, routingProfiles, servers.map { rows ->
+            rows.map { it.copy(lastPingAt = 0, latencyMs = -1, ewmaMs = -1, failStreak = 0, isFavorite = false) }
+        }.distinctUntilChanged(), combine(adBlock, blockTorrents, localDns, perAppMode, perAppPackages) { a, b, d, m, p ->
+            listOf(a, b, d, m, p)
+        }) { subs, profiles, nodes, options -> listOf(subs, profiles, nodes, options) }.distinctUntilChanged()
+        scope.launch(Dispatchers.IO) {
+            val changes = combine(connection, config, verifiedGemini, geminiRevision, selection) { _, _, _, tick, _ -> tick }
+            changes.collectLatest { tick ->
+                checks.updateAccess(null)
+                val version = ++geminiConfig
+                delay(400)
+                val now = stamp()
+                if (!idleForGemini() || !online() || now.route.key == null) return@collectLatest
+                val policy = policy()
+                val up = now.state == VpnConnectionState.CONNECTED && !stopping && verifiedGemini.value == now
+                val off = !up && now.canCompareDirect(false, unrestrictedNetwork())
+                if (!up && !off) return@collectLatest
+                synchronized(gate) {
+                    if (geminiRevision.value != tick || now != stamp() || !idleForGemini()) return@synchronized
+                    geminiPath = now
+                    checks.updateAccess(GeminiAccess(now.route.generation, now.attempt, policy.mode, policy.limit,
+                        version, now.state, now.liveId.takeIf { up }, ConfigBuilder.EXIT_CHECK_PORT.takeIf { up }, off))
+                }
+            }
+        }
+    }
     @Volatile private var generation = 0L
     @Volatile private var revision = 0L
     @Volatile private var stopping = false
@@ -1152,6 +1300,7 @@ class VoltaRepository(private val context: Context) {
     /** Called under gate. Cancellation is synchronous even when a native probe is still unwinding. */
     private fun invalidate(clearRoute: Boolean = false) {
         revision++
+        revokeGemini()
         pickJob?.cancel()
         pickJob = null
         backgroundPick?.cancel()
@@ -1293,7 +1442,7 @@ class VoltaRepository(private val context: Context) {
         if (guard && serviceBusy()) return
         attempt.commit(next, decision.scope, measurement = measured, guard = guard)
         if (plan != null) publish(attempt.stamp) {
-            if (!guard || !serviceBusy()) VoltaVpnService.connect(context, plan)
+            if (!guard || !serviceBusy()) requestTunnel(plan)
         }
     }
 
@@ -1405,7 +1554,19 @@ class VoltaRepository(private val context: Context) {
 
     private suspend fun connectSelectedLocked(attempt: Attempt, origin: SwitchOrigin) {
         val plan = selectedPlan(attempt, origin)
-        publish(attempt.stamp) { VoltaVpnService.connect(context, plan) }
+        publish(attempt.stamp) { requestTunnel(plan) }
+    }
+
+    private fun requestTunnel(plan: VoltaVpnService.ConnectionPlan) {
+        awaitingTunnelStart = vpnState.value == VpnConnectionState.DISCONNECTED
+        verifiedGemini.value = null
+        revokeGemini()
+        try {
+            VoltaVpnService.connect(context, plan)
+        } catch (e: Exception) {
+            awaitingTunnelStart = false
+            throw e
+        }
     }
 
     /**
@@ -1557,6 +1718,7 @@ class VoltaRepository(private val context: Context) {
             }
             // The tunnel went down meanwhile: nothing is moving any more.
             vpnState.collect { state ->
+                if (state != VpnConnectionState.DISCONNECTED) awaitingTunnelStart = false
                 if (state != VpnConnectionState.CONNECTED && state != VpnConnectionState.CONNECTING) {
                     _pendingSwitch.value = null
                 }
@@ -1647,7 +1809,7 @@ class VoltaRepository(private val context: Context) {
                 attempt.validate()
                 if (serviceBusy() || GuardPolicy.trafficProvesAlive(traffic.value.downlinkBytes - down)) return null
                 val plan = recover(attempt, live.id, guard = true) ?: return null
-                publish(start) { if (!serviceBusy()) VoltaVpnService.connect(context, plan) }
+                publish(start) { if (!serviceBusy()) requestTunnel(plan) }
                 return _lastDecision.value
             }
         }
@@ -1685,7 +1847,17 @@ class VoltaRepository(private val context: Context) {
     }
 
     suspend fun onNetworkChanged() {
-        synchronized(gate) { invalidate(clearRoute = true) }
+        synchronized(gate) {
+            // NetworkWatcher already revoked the old path. A service health check can
+            // finish on the new one before the watcher's settle delay expires.
+            val verified = verifiedGemini.value?.takeIf { it == stamp() && freshRequested }
+            invalidate(clearRoute = true)
+            if (verified != null) {
+                val settled = stamp()
+                if (verified.copy(attempt = settled.attempt, route = verified.route.copy(generation = settled.route.generation)) == settled)
+                    verifiedGemini.value = settled
+            }
+        }
         withContext(Dispatchers.IO) {
             if (online() && isConnected()) checkBackground(stamp(), fresh = prefs.followNetwork.first())
         }
@@ -1715,17 +1887,7 @@ class VoltaRepository(private val context: Context) {
 
     // ------------------------------------------------------------- fetching
 
-    private data class FetchedSubscription(val body: String, val routingHeader: String = "")
-
-    /** An error text with every trace of a hidden subscription's address taken out. */
-    private fun concealAddress(message: String?, url: String): String {
-        val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
-        var text = message?.trim().orEmpty()
-        listOf(url, host).filter { it.isNotBlank() }.forEach { text = text.replace(it, "…", ignoreCase = true) }
-        // Anything still looking like an address goes too.
-        text = text.replace(Regex("https?://\\S+"), "…")
-        return text.ifBlank { context.getString(R.string.home_err_subscription_update_failed) }
-    }
+    private data class FetchedSubscription(val body: String, val routingHeader: String = "", val remote: Boolean = true)
 
     private fun normalizeSubscriptionUrl(url: String): String {
         var value = url.trim().removePrefix("\uFEFF")
@@ -1735,20 +1897,12 @@ class VoltaRepository(private val context: Context) {
         return value
     }
 
-    /** Direct first; if that fails while the VPN is up, once more through the tunnel. */
-    private suspend fun fetchSubscriptionResilient(url: String, userAgent: String): FetchedSubscription =
-        try {
-            fetchSubscription(url, userAgent, http)
-        } catch (direct: Exception) {
-            if (direct is CancellationException) throw direct
-            if (!isConnected()) throw direct
-            cancellableResult { fetchSubscription(url, userAgent, tunnelHttp) }.getOrElse { throw direct }
-        }
-
     private suspend fun fetchSubscription(
         url: String,
         userAgent: String,
-        client: OkHttpClient
+        hwidEnabled: Boolean,
+        start: RepositoryStamp,
+        current: () -> Boolean
     ): FetchedSubscription {
         val normalizedUrl = normalizeSubscriptionUrl(url)
         // Pasted content rather than a URL.
@@ -1759,10 +1913,12 @@ class VoltaRepository(private val context: Context) {
             normalizedUrl.startsWith("{") || normalizedUrl.startsWith("[") ||
             normalizedUrl.contains("\n")
         ) {
-            return FetchedSubscription(normalizedUrl.removePrefix("data:"))
+            return FetchedSubscription(normalizedUrl.removePrefix("data:"), remote = false)
         }
 
-        if (DeviceState.underlying(context) == DeviceState.Underlying.CAPTIVE) fail(R.string.servers_balancer_offline)
+        val proxy = start.subscriptionProxy(stamp(), current()) ?: fail(R.string.servers_balancer_offline)
+        val client = subscriptionClient(proxy, current)
+        if (!normalizedUrl.startsWith("https://", true)) fail(R.string.home_err_https_only)
         val builder = Request.Builder()
             .url(normalizedUrl)
             .header("User-Agent", userAgent.trim().ifBlank { "Volta/1.0 (Android)" })
@@ -1772,10 +1928,11 @@ class VoltaRepository(private val context: Context) {
             .header("x-app-version", "1.0.0")
             .get()
 
-        if (prefs.sendHwid.first()) {
+        if (hwidEnabled && prefs.sendHwid.first()) {
             builder.header("x-hwid", HwidProvider.getHwid(context))
         }
 
+        if (!current()) throw CancellationException("Subscription route changed")
         val resp = try {
             client.newCall(builder.build()).execute()
         } catch (e: UnknownHostException) {
@@ -1785,12 +1942,14 @@ class VoltaRepository(private val context: Context) {
         } catch (e: SSLException) {
             fail(R.string.home_err_subscription_tls)
         } catch (e: IOException) {
+            if (!current()) throw CancellationException("Subscription route changed")
             fail(R.string.home_err_subscription_download)
         }
 
         resp.use {
             if (!it.isSuccessful) fail(R.string.home_err_subscription_http, "${it.code}")
             val body = it.body?.string().orEmpty().removePrefix("\uFEFF")
+            if (!current()) throw CancellationException("Subscription route changed")
             if (body.isBlank()) fail(R.string.home_err_subscription_empty)
 
             val title = headerIgnoreCase(it, "profile-title")

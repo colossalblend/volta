@@ -387,15 +387,16 @@ class PingEngine(
         timeoutMs: Long = realDelayTimeoutMs
     ): PingResult = withTimeoutOrNull(timeoutMs) {
         performDelay(server, timeoutMs)
+    // The budget includes queueing and setup: expiry alone cannot charge an exit failure.
     } ?: PingResult(server.remark, PingType.REAL_DELAY, -1, false,
-        context.getString(R.string.servers_ping_node_no_answer))
+        context.getString(R.string.servers_ping_node_no_answer), estimate = true)
 
     private suspend fun performDelay(server: ServerEntity, timeoutMs: Long): PingResult = withContext(Dispatchers.IO) {
         val type = PingType.REAL_DELAY
         if (judgedByCarriers(server)) return@withContext openFluxDelay(server, timeoutMs)
         val problem = ConfigBuilder.dialProblem(server)
         if (problem != null) {
-            return@withContext PingResult(server.remark, type, -1, false, problem)
+            return@withContext PingResult(server.remark, type, -1, false, problem, estimate = true)
         }
         ConfigBuilder.helperSpec(server)?.let { spec ->
             val ms = if (ProxyHelper.running == spec && ProxyHelper.isRunning()) {
@@ -419,7 +420,7 @@ class PingEngine(
         }
         val config = runCatching { ConfigBuilder.buildProbe(server) }.getOrNull()
             ?: return@withContext PingResult(
-                server.remark, type, -1, false, context.getString(R.string.servers_ping_prepare_failed)
+                server.remark, type, -1, false, context.getString(R.string.servers_ping_prepare_failed), estimate = true
             )
         // The native call blocks and ignores cancellation, so it runs detached: the
         // timeout then really ends the wait instead of sitting out the core's own
@@ -459,7 +460,7 @@ class PingEngine(
         val type = PingType.REAL_DELAY
         if (!OpenFluxRunner.available) {
             return PingResult(
-                server.remark, type, -1, false, context.getString(R.string.servers_openflux_not_in_build)
+                server.remark, type, -1, false, context.getString(R.string.servers_openflux_not_in_build), estimate = true
             )
         }
         if (OpenFluxRunner.runs(server.rawLink)) {
@@ -473,7 +474,7 @@ class PingEngine(
         val endpoints = OpenFluxLink.parse(server.rawLink)?.endpoints.orEmpty()
         if (endpoints.isEmpty()) {
             return PingResult(
-                server.remark, type, -1, false, context.getString(R.string.servers_openflux_link_unreadable)
+                server.remark, type, -1, false, context.getString(R.string.servers_openflux_link_unreadable), estimate = true
             )
         }
         val knocks = endpoints.take(AutoBalancer.RACE_SIZE).mapLimited(AutoBalancer.RACE_SIZE) { e ->
@@ -552,7 +553,7 @@ class PingEngine(
             answer
         }
         currentCoroutineContext().ensureActive()
-        return result ?: PingResult(server.remark, PingType.REAL_DELAY, -1, false)
+        return result ?: PingResult(server.remark, PingType.REAL_DELAY, -1, false, estimate = true)
     }
 
     suspend fun httpPing(url: String): PingResult = withContext(Dispatchers.IO) {

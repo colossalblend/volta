@@ -1,5 +1,11 @@
 package com.ars3nb.volta.core.vpn
 
+import com.ars3nb.volta.desktop.platform.WinApi
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.win32.StdCallLibrary
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -8,14 +14,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 
 /**
  * Is there a network under the tunnel at all? The Android app's InternetCheck on
  * Windows: read from the computer's own network adapters in a moment, no request goes
  * out, so the answer is there before the user presses the disc.
  *
- * Windows tells no airplane mode or mobile signal to a plain program, so only two of
- * Android's answers exist here: [Status.OK] and [Status.NO_NETWORK]. An adapter counts
+ * The Windows routing table and captive portal hint take precedence. An adapter counts
  * when it is up and has an address that leads outside this computer; loopback,
  * link-local addresses (169.254.x.x, what Windows gives an adapter it got nothing for)
  * and Windows' own tunnel stubs don't. Anything unreadable counts as fine: never a false
@@ -25,12 +31,13 @@ object InternetCheck {
 
     enum class Status {
         OK,
+        PORTAL,
 
         /** No network at all. */
         NO_NETWORK;
 
         /** Connecting can only spin: say so instead. */
-        val blocksConnect: Boolean get() = this == NO_NETWORK
+        val blocksConnect: Boolean get() = this != OK
     }
 
     /** One adapter as Windows reports it, as plain values, so [decide] can be tested. */
@@ -63,7 +70,7 @@ object InternetCheck {
     }
 
     private fun leadsOutside(address: InetAddress): Boolean = when {
-        address.isLoopbackAddress || address.isAnyLocalAddress || address.isLinkLocalAddress -> false
+        address.isLoopbackAddress || address.isAnyLocalAddress || address.isLinkLocalAddress || address.isMulticastAddress -> false
         address is Inet4Address -> true
         address is Inet6Address -> !address.isSiteLocalAddress
         else -> false
@@ -80,26 +87,90 @@ object InternetCheck {
         )
     }
 
-    /** The status right now. */
-    fun status(): Status = runCatching { decide(read()) }.getOrDefault(Status.OK)
+    /** Process-local equality keys only. Never persist or log adapter or route details. */
+    internal data class Path(val status: Status, val ipv4: Int?, val ipv6: Int?)
+    internal data class Event(val path: Path, val generation: Long)
 
-    /** The status, live: read every few seconds, a change confirmed once before it shows. */
-    fun watch(everyMs: Long = 4_000L): Flow<Status> = flow {
-        var shown = status()
-        emit(shown)
-        while (true) {
-            delay(everyMs)
-            val now = status()
-            if (now != shown) {
-                // The hand-over between Wi-Fi and a cable flickers: read again first.
-                delay(SETTLE_MS)
-                if (status() == now) {
-                    shown = now
-                    emit(now)
-                }
+    internal class Tracker {
+        private var previous: Event? = null
+        private var tick = 0L
+        private var wall = 0L
+
+        fun observe(path: Path, nowMs: Long, wallMs: Long): Event {
+            // Some Windows clocks pause during sleep. Wall time is only a wake hint.
+            val old = previous
+            val wake = nowMs - tick > 8_000 || wallMs - wall > 8_000
+            tick = nowMs
+            wall = wallMs
+            if (old != null && path == old.path && !wake) return old
+            return Event(path, (old?.generation ?: 0) + 1).also { previous = it }
+        }
+    }
+
+    private interface IpHelper : StdCallLibrary {
+        fun GetBestInterfaceEx(destination: Pointer, index: IntByReference): Int
+        fun GetBestRoute2(luid: Pointer?, index: Int, source: Pointer?, destination: Pointer,
+                          options: Int, row: Pointer, address: Pointer): Int
+        fun GetNetworkConnectivityHint(hint: Pointer): Int
+    }
+
+    private val helper by lazy {
+        if (!WinApi.isWindows) null else runCatching { Native.load("iphlpapi", IpHelper::class.java) }.getOrNull()
+    }
+
+    // IP Helper only consults the local route table. No DNS, sockets or packets to these documentation addresses.
+    private fun IpHelper.route(v6: Boolean): Int? {
+        val dest = Memory(28).apply {
+            clear()
+            setShort(0, if (v6) 23 else 2) // SOCKADDR_INET: AF_INET6 / AF_INET
+            if (v6) {
+                write(8, byteArrayOf(0x20, 1, 0x0d, 0xb8.toByte()), 0, 4)
+                setByte(23, 1)
+            } else write(4, byteArrayOf(192.toByte(), 0, 2, 1), 0, 4)
+        }
+        val index = IntByReference()
+        when (GetBestInterfaceEx(dest, index)) {
+            0 -> Unit
+            50, 1168, 1231, 1232 -> return null // stack unavailable, no route, network/host unreachable
+            else -> error("Cannot read route")
+        }
+        val row = Memory(128).apply { clear() }
+        val source = Memory(28).apply { clear() }
+        if (GetBestRoute2(null, index.value, null, dest, 0, row, source) != 0) return index.value
+        // MIB_IPFORWARD_ROW2: LUID (8), index (4), prefix (32), NextHop (28). Ignore metric and age.
+        val gateway = row.getByteArray(44, 28).contentHashCode()
+        return (index.value * 31 + gateway) * 31 + source.getByteArray(0, 28).contentHashCode()
+    }
+
+    internal fun path(): Path {
+        val api = helper
+        if (api != null) {
+            // Available since Windows 10 2004. Local-only or unknown NCSI is not proof of a portal.
+            val portal = runCatching {
+                val hint = Memory(16)
+                api.GetNetworkConnectivityHint(hint) == 0 && hint.getInt(0) == 4
+            }.getOrDefault(false)
+            if (portal) return Path(Status.PORTAL, null, null)
+            runCatching {
+                val v4 = api.route(false)
+                val v6 = api.route(true)
+                return Path(if (v4 == null && v6 == null) Status.NO_NETWORK else Status.OK, v4, v6)
             }
+        }
+        val adapters = runCatching { read() }.getOrDefault(emptyList())
+        val active = adapters.filter { decide(listOf(it)) == Status.OK }
+        return Path(decide(adapters), active.map { it.name.hashCode() to it.addresses.toSet() }.toSet().hashCode(), null)
+    }
+
+    fun status(): Status = path().status
+
+    internal fun watchPaths(everyMs: Long = 2_000L): Flow<Event> = flow {
+        val tracker = Tracker()
+        while (true) {
+            emit(tracker.observe(path(), System.nanoTime() / 1_000_000, System.currentTimeMillis()))
+            delay(everyMs)
         }
     }.distinctUntilChanged()
 
-    private const val SETTLE_MS = 1_200L
+    fun watch(everyMs: Long = 4_000L): Flow<Status> = watchPaths(everyMs).map { it.path.status }.distinctUntilChanged()
 }

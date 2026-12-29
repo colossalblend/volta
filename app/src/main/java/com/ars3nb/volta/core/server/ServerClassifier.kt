@@ -104,7 +104,9 @@ object ServerClassifier {
             prefixed != null -> prefixed.role
             else -> types.roles[position + 1]
         }
-        val auto = providerRole == ServerRole.AUTO || prefixed?.role == ServerRole.AUTO
+        // Conflicting markup can set the displayed group, never lift an AUTO exclusion.
+        val auto = providerRole == ServerRole.AUTO || prefixed?.role == ServerRole.AUTO ||
+            types.roles[position + 1] == ServerRole.AUTO
         return server.copy(
             remark = remark,
             role = if (server.roleManual) server.role else providerRole ?: autoRole(server, explicit),
@@ -158,9 +160,14 @@ object ServerClassifier {
     private fun configKey(json: String, outbound: Boolean): String {
         if (json.isBlank()) return ""
         return runCatching {
-            val obj = JsonParser.parseString(json).asJsonObject
+            var obj = JsonParser.parseString(json).asJsonObject
             if (outbound) {
                 obj.remove("remarks")
+                // Older imports stored just the outbound. Only unwrap an equivalent
+                // single-outbound config; routing or other settings change the key.
+                if (obj.entrySet().size == 1 && obj.has("outbounds")) {
+                    obj.getAsJsonArray("outbounds").singleOrNull()?.let { obj = it.asJsonObject }
+                }
                 if (!obj.has("outbounds")) obj.remove("tag")
             }
             obj.entrySet().sortedBy { it.key }.joinToString { "${it.key.length}:${it.key}=${it.value}" }
@@ -187,11 +194,14 @@ object ServerClassifier {
         if (previous.isEmpty()) return rows
         // Reserve exact names before assigning renamed duplicates. A stored id is
         // consumed once, otherwise REPLACE would silently collapse two incoming rows.
-        val keys = rows.map(::stableKey)
         val byKey = previous.filter { it.subscriptionId == null || it.subscriptionId == subscriptionId }.groupBy(::stableKey)
         val matched = arrayOfNulls<ServerEntity>(rows.size)
-        for ((key, indices) in rows.indices.groupBy { keys[it] }) {
+        for ((key, indices) in rows.indices.groupBy { stableKey(rows[it]) }) {
             val old = byKey[key] ?: continue
+            if (old.size == 1 && indices.size == 1) {
+                matched[indices.first()] = old.first()
+                continue
+            }
             val named = old.groupBy { it.remark }.mapValues { it.value.iterator() }
             for (i in indices) matched[i] = named[rows[i].remark]?.takeIf { it.hasNext() }?.next()
             val remaining = named.values.asSequence().flatMap { it.asSequence() }.iterator()

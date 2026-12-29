@@ -66,6 +66,14 @@ class PingEngineBudgetTest {
         val result = engine.pingServers(listOf(udp), PingType.TCP, realDelayTimeoutMs = 0).single().second
         assertEquals(PingType.REAL_DELAY, result.type)
         assertTrue(!result.success)
+        assertTrue(result.estimate)
+    }
+
+    @Test
+    fun anUnreadableCarrierLinkDoesNotChargeAnExitFailure() = runBlocking {
+        val carrier = servers(1).single().copy(protocol = ProtocolType.OPENFLUX)
+        val result = engine.pingServer(carrier, PingType.REAL_DELAY)
+        assertTrue(!result.success && result.estimate)
     }
 
     @Test

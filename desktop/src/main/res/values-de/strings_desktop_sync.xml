@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">Keine Animationen – für langsamere Computer</string>
     <string name="desktop_traffic_tap_hint">Klicken Sie auf einen Balken oder ziehen Sie darüber, um einen Tag zu sehen; die Pfeiltasten blättern durch die Tage</string>
+    <string name="desktop_scale">Fensterzoom</string>
+    <string name="desktop_keys">Zoom: Strg +/− · Zurücksetzen: Strg+0 · Seiten: Strg+1–6 oder Strg+Tab</string>
+    <string name="desktop_proxy_mismatch">Der aktive Proxymodus weicht von deiner Auswahl ab. Prüfe die Windows-Proxyeinstellungen.</string>
+    <string name="gemini_stale">Prüfergebnis abgelaufen</string>
+    <string name="gemini_unconfirmed">Nicht bestätigt</string>
+    <string name="gemini_unchecked">Nicht geprüft</string>
+    <string name="gemini_challenge">Anmeldung oder Bestätigung erforderlich</string>
+    <string name="gemini_path_tunnel">Über das aktive VPN</string>
+    <string name="gemini_path_core">Über diesen Server</string>
+    <string name="gemini_direct">Ohne VPN prüfen</string>
+    <string name="gemini_direct_warning">Google sieht deine öffentliche IP-Adresse. Gemini-Seite ohne VPN prüfen?</string>
+    <string name="routing_ad_exception">Werbung über VPN zulassen</string>
+    <string name="routing_preview_partial">Diese Vorschau kann nicht alle Regeln auswerten.</string>
+    <string name="routing_rule_conflict">Mehrere Regeln treffen zu. Ihre Priorität bestimmt das Ergebnis.</string>
 </resources>

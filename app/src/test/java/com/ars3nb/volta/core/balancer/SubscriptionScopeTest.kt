@@ -42,11 +42,12 @@ class SubscriptionScopeTest {
     }
 
     @Test
-    fun aSubscriptionWithNothingForTheGroupDoesNotLeaveTheTunnelWithNothing() {
-        // Auto LTE without LTE servers, or an empty subscription: keep the library fallback.
-        val individual = listOf(1L, 2L, 3L, 4L, 5L)
-        assertEquals(individual, SubscriptionScope.pool(library, 20, BalancerScope.BYPASS).map { it.id })
-        assertEquals(individual, SubscriptionScope.pool(library, 99, BalancerScope.ALL).map { it.id })
+    fun anEmptyGroupOrRefreshCannotWidenAnActiveLimit() {
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 20, BalancerScope.BYPASS))
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 99, BalancerScope.ALL))
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 99, null))
+        val lteOnly = library.filterNot { it.id == 1L }
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(lteOnly, 10, BalancerScope.NORMAL))
     }
 
     @Test

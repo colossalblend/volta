@@ -4,18 +4,9 @@ import com.ars3nb.volta.data.model.ServerEntity
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import java.util.concurrent.ConcurrentHashMap
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 /**
@@ -40,109 +31,50 @@ class GeminiChecks(
 ) {
     /** The tunnel's server and the SOCKS port that always leaves through it. */
     data class Live(val serverId: Long, val checkPort: Int)
+    @Volatile internal var routeCurrent: (GeminiAccess) -> Boolean = { false }
 
-    private val _results = MutableStateFlow<Map<Long, GeminiResult>>(emptyMap())
+    private val session = GeminiSession(scope, { serverById(it) }, { snapshot ->
+        val now = live()
+        routeCurrent(snapshot) && if (snapshot.serverId == null) now == null
+        else now?.serverId == snapshot.serverId && now?.checkPort == snapshot.checkPort
+    }, probe::request, { all ->
+        try { save(encode(all)) } catch (_: IOException) { /* Session still has the result. */ }
+    }, { System.nanoTime() / 1_000_000L })
+    val access = session.access
+    val results = session.results
+    val directResult = session.directResult
+    val running = session.running
 
-    /** Last verdict per server id. */
-    val results: StateFlow<Map<Long, GeminiResult>> = _results.asStateFlow()
-
-    private val _running = MutableStateFlow<Set<Long>>(emptySet())
-
-    /** Servers being checked right now. */
-    val running: StateFlow<Set<Long>> = _running.asStateFlow()
-
-    private val jobs = ConcurrentHashMap<Long, Job>()
-
-    @Volatile
     private var started = false
 
     /**
      * Reads the stored verdicts and follows [connectedWithCheck]: the server the tunnel
      * is up on while «after connecting» is on, else 0.
      */
-    fun start(connectedWithCheck: Flow<Long>) {
+    @Synchronized fun start(connectedWithCheck: Flow<Long>) {
         if (started) return
         started = true
         scope.launch {
-            _results.value = decode(runCatching { load() }.getOrDefault("")) + _results.value
-            followConnections(connectedWithCheck)
+            val saved = try { load() } catch (_: IOException) { "" }
+            session.restore(decode(saved))
+            session.follow(connectedWithCheck)
         }
     }
 
     /** How [server] can be checked right now. */
-    fun routeFor(server: ServerEntity, coreAvailable: Boolean): GeminiProbe.Route =
-        GeminiProbe.routeFor(server, live()?.serverId, coreAvailable)
-
-    /** Checks [serverId] now; a check of it already running is not started twice. */
-    fun check(serverId: Long) {
-        if (jobs[serverId]?.isActive == true) return
-        jobs[serverId] = scope.launch { runCheck(serverId, attempts = 1) }
+    fun routeFor(server: ServerEntity, coreAvailable: Boolean): GeminiProbe.Route {
+        return GeminiProbe.routeFor(server, access.value?.serverId, coreAvailable)
     }
+
+    fun updateAccess(access: GeminiAccess?) = session.updateAccess(access)
+    fun check(serverId: Long) = session.check(serverId)
+    fun checkDirect(confirmed: GeminiAccess) = session.checkDirect(confirmed)
 
     /** For the self-test's pictures: verdicts as if checked. */
-    internal fun pretend(results: Map<Long, GeminiResult>) {
-        _results.value = results
-    }
+    internal fun pretend(results: Map<Long, GeminiResult>) = session.pretend(results)
 
     /** Verdicts of servers that are gone are dropped with them. */
-    fun forget(keep: Set<Long>) {
-        val before = _results.value
-        val after = before.filterKeys { it in keep }
-        if (after.size != before.size) {
-            _results.value = after
-            runCatching { save(encode(after)) }
-        }
-    }
-
-    private suspend fun runCheck(serverId: Long, attempts: Int) {
-        val server = serverById(serverId) ?: return
-        _running.update { it + serverId }
-        try {
-            var result: GeminiResult? = null
-            for (attempt in 1..attempts) {
-                val now = live()
-                val liveId = now?.serverId
-                val through = GeminiProbe.routeFor(server, liveId, coreAvailable = true)
-                val found = probe.check(server, liveId, now?.checkPort)
-                // The check port leaves through whatever the tunnel runs on now: a switch
-                // during the check would credit this server with another one's answer.
-                if (through == GeminiProbe.Route.TUNNEL && live()?.serverId != serverId) return
-                result = found
-                if (!retryable(found) || attempt == attempts) break
-                delay(RETRY_PAUSE_MS)
-            }
-            result?.let { remember(serverId, it) }
-        } finally {
-            _running.update { it - serverId }
-        }
-    }
-
-    /**
-     * Once the tunnel is up on a server (and after every switch), with the setting on:
-     * a moment for the core to settle, then the check, unless a fresh verdict exists.
-     */
-    private suspend fun followConnections(connectedWithCheck: Flow<Long>) {
-        connectedWithCheck
-            .distinctUntilChanged()
-            .collectLatest { id ->
-                if (id <= 0) return@collectLatest
-                val known = _results.value[id]
-                if (known != null && known.status != GeminiStatus.BLOCKED_OR_ERROR &&
-                    known.isFresh(System.currentTimeMillis(), AUTO_FRESH_MS)
-                ) return@collectLatest
-                delay(SETTLE_MS)
-                if (jobs[id]?.isActive == true) return@collectLatest
-                // Right after a connect the node may still drop the first request: one more try.
-                val job = scope.launch { runCheck(id, attempts = 2) }
-                jobs[id] = job
-                job.join()
-            }
-    }
-
-    private fun remember(serverId: Long, result: GeminiResult) {
-        val all = _results.updateAndGet { it + (serverId to result) }
-        runCatching { save(encode(all)) }
-    }
+    fun forget(keep: Set<Long>) = session.forget(keep)
 
     companion object {
         /** A verdict the after-connect check trusts instead of asking again. */
@@ -152,16 +84,10 @@ class GeminiChecks(
         private const val KEEP_MS = 30L * 24 * 60 * 60_000L
         private const val KEEP = 300
 
-        private const val SETTLE_MS = 2_500L
-        private const val RETRY_PAUSE_MS = 3_000L
-
-        private fun retryable(result: GeminiResult) =
-            result.reason == GeminiReason.NETWORK || result.reason == GeminiReason.TIMEOUT
-
         internal fun encode(results: Map<Long, GeminiResult>, now: Long = System.currentTimeMillis()): String =
             JsonArray().apply {
                 results.entries
-                    .filter { now - it.value.checkedAt <= KEEP_MS }
+                    .filter { (id, r) -> id > 0 && r.path != GeminiPath.DIRECT && r.checkedAt > 0 && now - r.checkedAt in 0..KEEP_MS }
                     .sortedByDescending { it.value.checkedAt }
                     .take(KEEP)
                     .forEach { (id, r) ->
@@ -172,6 +98,7 @@ class GeminiChecks(
                             r.region?.let { addProperty("region", it) }
                             addProperty("code", r.httpCode)
                             addProperty("at", r.checkedAt)
+                            r.path?.let { addProperty("path", it.name) }
                         })
                     }
             }.toString()
@@ -188,17 +115,19 @@ class GeminiChecks(
                         reason = GeminiReason.valueOf(o.get("reason").asString),
                         region = o.get("region")?.takeIf { !it.isJsonNull }?.asString,
                         httpCode = o.get("code")?.asInt ?: 0,
-                        checkedAt = o.get("at").asLong
+                        checkedAt = o.get("at").asLong,
+                        path = o.get("path")?.asString?.let(GeminiPath::valueOf)
                     )
                 }.getOrNull()
             }
                 // Verdicts made by the first rules (1.1.122), which read Gemini's other
                 // feature strings and an off switch with no country as "doesn't work":
                 // dropped, so the server is checked again with today's rules.
-                .filterNot { (_, r) ->
+                .filterNot { (id, r) ->
+                    id <= 0 || r.path == GeminiPath.DIRECT || r.checkedAt <= 0 ||
                     r.status == GeminiStatus.UNSUPPORTED_REGION &&
                         (r.reason == GeminiReason.FLAG_OFF ||
-                            (r.reason == GeminiReason.NOT_AVAILABLE_TEXT && r.region == null))
+                            (r.reason == GeminiReason.NOT_AVAILABLE_TEXT && r.region == null && r.path == null))
                 }
                 .toMap()
         }

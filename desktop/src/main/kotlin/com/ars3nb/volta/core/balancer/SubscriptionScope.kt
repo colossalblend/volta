@@ -3,6 +3,7 @@ package com.ars3nb.volta.core.balancer
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.core.server.ServerClassifier
 
 /**
  * «Авто по подписке»: the auto modes (Home+LTE, Home, LTE) limited to one subscription's
@@ -29,16 +30,12 @@ object SubscriptionScope {
             it in subscriptionIds && subscriptionIds.toSet().size >= 2
     }
 
-    /**
-     * The servers an auto pick may use. With a limit: that subscription's, unless it has
-     * none for the group the mode asks for ([scope]; say Auto LTE and a subscription
-     * without LTE servers), where limiting would only leave nothing to connect to; the
-     * whole library is used then rather than failing. Without a limit: all of them.
-     */
+    /** An empty group never lifts an active subscription limit. */
     fun pool(servers: List<ServerEntity>, subscriptionId: Long?, scope: BalancerScope?): List<ServerEntity> {
-        if (subscriptionId == null) return servers
-        val mine = servers.filter { it.subscriptionId == subscriptionId }
-        val usable = if (scope == null) mine else AutoBalancer.poolFor(mine, scope)
-        return if (usable.isEmpty()) servers else mine
+        val eligible = servers.filter {
+            (subscriptionId == null || it.subscriptionId == subscriptionId) && ServerClassifier.isAutoCandidate(it)
+        }
+        if (scope != null && AutoBalancer.poolFor(eligible, scope).isEmpty()) return emptyList()
+        return eligible
     }
 }

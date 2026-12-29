@@ -52,6 +52,7 @@
     <string name="home_backup_open_failed">Не удалось открыть файл</string>
     <string name="home_backup_restore_failed">Не удалось восстановить из файла</string>
     <string name="home_phase_preparing">Готовлю подключение…</string>
+    <string name="home_phase_rechecking">Проверяем доступ…</string>
     <string name="home_phase_probing">Проверяю сеть: Home или LTE…</string>
     <string name="home_phase_measuring">Ищу самый быстрый сервер…</string>
     <string name="home_phase_refining">Сравниваю лучшие серверы…</string>
@@ -78,7 +79,7 @@
     <string name="home_err_subscription_download">Не удалось загрузить подписку. Проверьте интернет.</string>
     <string name="home_err_subscription_http">Сервис не отдал подписку (ошибка %1$s). Проверьте ссылку или срок подписки.</string>
     <string name="home_err_subscription_empty">Подписка пустая</string>
-    <string name="home_lte_missing">В подписках нет LTE-серверов: Volta работает как Авто Home и не проверяет сайты</string>
+    <string name="home_lte_missing">Среди выбранных серверов нет LTE. В автоматическом режиме используется Home.</string>
     <string name="home_tap_disc">Нажмите на диск, чтобы включить VPN</string>
     <string name="home_add_subscription_first">Сначала добавьте подписку</string>
     <string name="home_regime_no_network">нет сети</string>

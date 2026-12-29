@@ -1,6 +1,9 @@
 package com.ars3nb.volta.core.gemini
 
+import java.net.URI
 import java.util.Locale
+
+enum class GeminiPath { TUNNEL, OWN_CORE, DIRECT }
 
 /** What a Gemini check found out about one server. */
 enum class GeminiStatus {
@@ -27,6 +30,8 @@ enum class GeminiReason {
     /** The switch was off but the page named no country: not enough to say "doesn't work". */
     UNSURE,
     LEGAL_BLOCK,
+    SIGN_IN,
+    STALE,
     CONSENT,
     CAPTCHA,
     FORBIDDEN,
@@ -51,66 +56,64 @@ data class GeminiResult(
     val reason: GeminiReason,
     val region: String? = null,
     val httpCode: Int = 0,
-    val checkedAt: Long = 0
+    val checkedAt: Long = 0,
+    val path: GeminiPath? = null,
+    /** Process-local monotonic timestamp; disk history never restores this. */
+    val measuredAtMs: Long? = null
 ) {
     /** [region] as an alpha-2 code ("US"), for a flag and a name; null when unknown. */
     val regionAlpha2: String? get() = region?.let(GeminiPage::alpha2)
 
-    fun isFresh(now: Long, maxAgeMs: Long): Boolean = now - checkedAt in 0..maxAgeMs
+    fun isFresh(now: Long, maxAgeMs: Long): Boolean =
+        measuredAtMs?.let { now >= it && now - it in 0 until maxAgeMs } == true
+
+    internal fun stale() = copy(status = GeminiStatus.BLOCKED_OR_ERROR, reason = GeminiReason.STALE,
+        region = null, measuredAtMs = null)
 }
 
 /**
  * Reads gemini.google.com's answer. Pure: the code and the text in, the verdict out, so
  * the rules can be tested on saved pages. The markers are in [GeminiMarkers].
  *
- * Only a definite sign says "works" or "doesn't": the switch itself, Gemini's own words,
- * a country where it is known not to be offered, or a 451. Anything else (a cookie wall,
- * a captcha, a page that is not Gemini's) is "couldn't check", never a guess.
+ * A region code is informational. A positive verdict concerns only the anonymous web page.
  */
 object GeminiPage {
 
     fun evaluate(httpCode: Int, finalUrl: String, body: String): GeminiResult {
-        val url = finalUrl.lowercase(Locale.ROOT)
+        val url = runCatching { URI(finalUrl) }.getOrNull()
+        val host = url?.host?.lowercase(Locale.ROOT)
         val lower = body.lowercase(Locale.ROOT)
         val region = GeminiMarkers.REGION.find(body)?.groupValues?.get(1)
 
         fun result(status: GeminiStatus, reason: GeminiReason) =
             GeminiResult(status, reason, region, httpCode)
 
-        val flagOn = GeminiMarkers.FLAG_ON.containsMatchIn(body)
-        val captcha = GeminiMarkers.CAPTCHA_PATH in url ||
-            (!flagOn && GeminiMarkers.CAPTCHA_TEXT.any { it in lower })
-        if (captcha) return result(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CAPTCHA)
+        fun unknown(reason: GeminiReason) = result(GeminiStatus.BLOCKED_OR_ERROR, reason)
+        if (url == null || !url.scheme.equals("https", true) || url.rawUserInfo != null ||
+            (url.port != -1 && url.port != 443)) return unknown(GeminiReason.UNRECOGNIZED)
+        if (host == GeminiMarkers.SIGN_IN_HOST) return unknown(GeminiReason.SIGN_IN)
+        if (host == GeminiMarkers.CONSENT_HOST) return unknown(GeminiReason.CONSENT)
+        if ((host == "www.google.com" || host == GeminiMarkers.HOST) &&
+            url.path.orEmpty().startsWith(GeminiMarkers.CAPTCHA_PATH)) return unknown(GeminiReason.CAPTCHA)
+        if (host != GeminiMarkers.HOST) return unknown(GeminiReason.UNRECOGNIZED)
+        if (GeminiMarkers.CAPTCHA_TEXT.any { it in lower } || "class=\"g-recaptcha\"" in lower)
+            return unknown(GeminiReason.CAPTCHA)
+        if (GeminiMarkers.CONSENT_TEXT.any { it in lower }) return unknown(GeminiReason.CONSENT)
+        if (httpCode == 401 || "sign in - google accounts" in lower || "id=\"identifierid\"" in lower)
+            return unknown(GeminiReason.SIGN_IN)
         if (httpCode == 451) return result(GeminiStatus.UNSUPPORTED_REGION, GeminiReason.LEGAL_BLOCK)
-        if (httpCode == 403) return result(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.FORBIDDEN)
-        if (httpCode !in 200..299) return result(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.HTTP_ERROR)
-
-        val consent = hostOf(url) == GeminiMarkers.CONSENT_HOST ||
-            GeminiMarkers.CONSENT_TEXT.any { it in lower }
-        if (consent && !flagOn) {
-            return result(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CONSENT)
+        if (httpCode == 200 || httpCode == 403) {
+            val visible = scripts.replace(lower, " ").replace("&#39;", "'").replace('’', '\'')
+            if (GeminiMarkers.NOT_AVAILABLE_TEXT.any { it in visible })
+                return result(GeminiStatus.UNSUPPORTED_REGION, GeminiReason.NOT_AVAILABLE_TEXT)
         }
-
-        // The country Google put the request in outweighs everything but the switch on:
-        // that is what "works through this server" means. A "doesn't work" needs a sign
-        // that cannot come from anything else on the page.
-        val supported = region != null && region !in GeminiMarkers.UNSUPPORTED_REGIONS &&
-            GeminiMarkers.GEMINI_PAGE_TEXT.any { it in body }
-        val flagOff = GeminiMarkers.FLAG_OFF.containsMatchIn(body)
+        if (httpCode == 403) return unknown(GeminiReason.FORBIDDEN)
+        if (httpCode != 200) return unknown(GeminiReason.HTTP_ERROR)
+        if ("<html" !in lower || !GeminiMarkers.GEMINI_PAGE_TEXT.all { it in body })
+            return unknown(GeminiReason.UNRECOGNIZED)
         return when {
-            flagOn ->
-                result(GeminiStatus.AVAILABLE, GeminiReason.FLAG_ON)
-            region != null && region in GeminiMarkers.UNSUPPORTED_REGIONS ->
-                result(GeminiStatus.UNSUPPORTED_REGION, GeminiReason.UNSUPPORTED_REGION_LIST)
-            GeminiMarkers.NOT_AVAILABLE_TEXT.any { it in lower } && !supported ->
-                result(GeminiStatus.UNSUPPORTED_REGION, GeminiReason.NOT_AVAILABLE_TEXT)
-            // The switch off in a country Gemini is offered in, or with no country at all:
-            // seen on a German exit where Gemini opened fine. Not a "doesn't work".
-            flagOff ->
-                result(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.UNSURE)
-            supported ->
-                result(GeminiStatus.AVAILABLE, GeminiReason.SUPPORTED_REGION)
-            GeminiMarkers.FALLBACK_ON.containsMatchIn(body) ->
+            GeminiMarkers.FLAG_OFF.containsMatchIn(body) -> unknown(GeminiReason.UNSURE)
+            GeminiMarkers.FLAG_ON.containsMatchIn(body) || GeminiMarkers.FALLBACK_ON.containsMatchIn(body) ->
                 result(GeminiStatus.AVAILABLE, GeminiReason.FLAG_ON)
             else -> result(GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.UNRECOGNIZED)
         }
@@ -122,9 +125,7 @@ object GeminiPage {
         if (timeout) GeminiReason.TIMEOUT else GeminiReason.NETWORK
     )
 
-    private fun hostOf(url: String): String =
-        url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringAfterLast('@')
-            .substringBefore(':')
+    private val scripts = Regex("""<script\b[^>]*>.*?(?:</script>|$)""", RegexOption.DOT_MATCHES_ALL)
 
     private val alpha3To2: Map<String, String> by lazy {
         Locale.getISOCountries().mapNotNull { code ->

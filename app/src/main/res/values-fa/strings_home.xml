@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">باز کردن فایل ممکن نشد</string>
     <string name="home_backup_restore_failed">بازیابی از فایل ممکن نشد</string>
     <string name="home_phase_preparing">در حال آماده‌سازی اتصال…</string>
+    <string name="home_phase_rechecking">در حال بررسی دسترسی…</string>
     <string name="home_phase_probing">در حال بررسی شبکه: Home یا LTE…</string>
     <string name="home_phase_measuring">در حال یافتن سریع‌ترین سرور…</string>
     <string name="home_phase_refining">در حال مقایسهٔ بهترین سرورها…</string>

@@ -10,6 +10,83 @@ import org.junit.Test
 
 class ServerClassifierTest {
     @Test
+    fun positionCanExcludeAnAutoNodeWithoutOverridingItsExplicitGroup() {
+        val source = server(remark = "[H] East")
+        val row = ServerClassifier.mergeProviderUpdate(emptyList(), listOf(source), 1, "auto:1").single()
+        assertEquals(ServerRole.NORMAL, row.role)
+        assertFalse(ServerClassifier.isAutoCandidate(row))
+    }
+
+    @Test
+    fun singleJsonOutboundKeepsItsIdWhenUpgradingToAFullConfig() {
+        val outbound = """{"protocol":"trojan","tag":"proxy"}"""
+        val old = server(id = 9, remark = "West", roleManual = true).copy(rawJson = outbound)
+        val fresh = server(remark = "New").copy(rawJson = """{"remarks":"New","outbounds":[$outbound]}""")
+        val updated = ServerClassifier.mergeProviderUpdate(listOf(old), listOf(fresh), 1).single()
+        assertEquals(9L, updated.id)
+        assertTrue(updated.roleManual)
+        assertEquals(fresh.rawJson, updated.rawJson)
+    }
+
+    @Test
+    fun manualGroupingCannotTurnAProviderBalancerIntoAnAutoCandidate() {
+        val stored = server(id = 9, remark = "West", roleManual = true).copy(tags = "mine")
+        val marked = server(remark = "West", role = ServerRole.AUTO).copy(roleFromProvider = true)
+        val row = ServerClassifier.mergeProviderUpdate(listOf(stored), listOf(marked), 1).single()
+        assertEquals(ServerRole.NORMAL, row.role)
+        assertTrue(row.roleManual)
+        assertTrue(row.tags.contains("mine"))
+        assertFalse(ServerClassifier.isAutoCandidate(row))
+        assertFalse(ServerClassifier.isAutoCandidate(server(remark = "AUTO LTE")))
+        val unmarked = ServerClassifier.mergeProviderUpdate(listOf(row), listOf(server(remark = "West")), 1).single()
+        assertTrue(ServerClassifier.isAutoCandidate(unmarked))
+        assertEquals("mine", unmarked.tags)
+    }
+
+    @Test
+    fun incompleteProviderMarkupNeverPromotesAnotherBalancerToHome() {
+        val rows = listOf("[A] First", "AUTO LTE", "URL‑Test", "Автовыбор", "Fallback")
+            .mapIndexed { i, name -> server(remark = name).copy(address = "node$i.example") }
+        val merged = ServerClassifier.mergeProviderUpdate(emptyList(), rows, 7, "auto:1")
+        assertTrue(merged.all { it.role == ServerRole.AUTO })
+        assertTrue(merged.first().roleFromProvider)
+        assertFalse(merged.last().roleFromProvider)
+    }
+
+    @Test
+    fun markersAreWordsAndNegationAppliesOnlyToTheFollowingMarker() {
+        listOf("без LTE", "не для 4G", "No Auto", "not for mobile", "без белых списков",
+            "Automotive", "Автобус", "Imbalance", "Mobilex", "БС", "♾️ 🤖 не для ИИ", "unknown")
+            .forEach { assertEquals(it, ServerRole.NORMAL, ServerClassifier.classify(it)) }
+        listOf("бел.\u00a0списки", "Анти‑глуш", "антиглушилка", "(LТЕ)", "[5G]", "не AUTO • LTE")
+            .forEach { assertEquals(it, ServerRole.BYPASS_WHITELIST, ServerClassifier.classify(it)) }
+        assertEquals(ServerRole.AUTO, ServerClassifier.classify("без LTE • Аutо"))
+    }
+
+    @Test
+    fun reclassificationPreservesTheManualRoleAndSource() {
+        val row = server(remark = "[L] North", roleManual = true).copy(rawLink = "vless://id@n.example:443#[L] North")
+        val result = ServerClassifier.classify(row, ServerMarkup.parseServerTypes("auto:1"), 0)
+        assertTrue(result.roleManual)
+        assertEquals(ServerRole.NORMAL, result.role)
+        assertEquals(row.rawLink, result.rawLink)
+    }
+
+    @Test
+    fun refreshMatchesRepeatedEndpointsByNameAndCannotReuseChangedTransportHealth() {
+        val first = server(id = 1, remark = "One", roleManual = true, favorite = true, latency = 23)
+        val second = server(id = 2, remark = "Two", selected = true, latency = 56)
+        val third = server(id = 3, remark = "Three", latency = 11).copy(host = "old.example")
+        val merged = ServerClassifier.mergeProviderUpdate(listOf(first, second, third), listOf(
+            server(remark = "Two"), server(remark = "One"), server(remark = "Three").copy(host = "new.example")
+        ), 7)
+        assertEquals(listOf(2L, 1L, 0L), merged.map { it.id })
+        assertTrue(merged[0].isSelected)
+        assertTrue(merged[1].roleManual && merged[1].isFavorite)
+        assertEquals(listOf(56L, 23L, -1L), merged.map { it.latencyMs })
+    }
+
+    @Test
     fun autoWordsHavePriorityOverBypassWords() {
         assertEquals(ServerRole.AUTO, ServerClassifier.classify("AUTO анти-глушилка"))
         assertEquals(ServerRole.AUTO, ServerClassifier.classify("Автоподбор · обход"))

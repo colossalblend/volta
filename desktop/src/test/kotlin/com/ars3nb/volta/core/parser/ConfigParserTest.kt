@@ -1,6 +1,8 @@
 package com.ars3nb.volta.core.parser
 
+import com.ars3nb.volta.core.server.ServerClassifier
 import com.ars3nb.volta.data.model.ProtocolType
+import com.ars3nb.volta.data.model.ServerRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,6 +11,52 @@ import org.junit.Test
 import java.util.Base64
 
 class ConfigParserTest {
+
+    @Test
+    fun skippedLinksKeepTheirProviderPositionsAndClosingBrackets() {
+        val source = "vless://id@edge.example:443?type=ws&path=%2Fa#East (AI)"
+        val body = "tuic://id@bad.example:443\nvless://@:443#broken\n$source\nvless://id@other.example:443#[L]"
+        val parsed = ConfigParser.parseSubscriptionBody(body, 3)
+        val rows = ServerClassifier.mergeProviderUpdate(emptyList(), parsed.servers, 3, "home:1;auto:3")
+        assertEquals(listOf(ServerRole.AUTO, ServerRole.BYPASS_WHITELIST), rows.map { it.role })
+        assertEquals(source, rows.first().rawLink)
+        assertEquals("East (AI)", rows.first().remark)
+        assertEquals(listOf("TUIC"), parsed.skipped)
+    }
+
+    @Test
+    fun wrappedMixedGroupsKeepTheirOwnMarkupAndProviderRouting() {
+        val link = "vless://id@a.example:443#[L] West"
+        val plain = "vless://id@b.example:443#Auto"
+        val json = """{"groups":{"home":["$link"],"balancers":["vless://id@c.example:443#North"],"other":["$plain"]},"routing":{"rules":[]}}"""
+        val body = Base64.getEncoder().encodeToString("#profile-title: Wrapped\n$json".toByteArray())
+        val parsed = ConfigParser.parseSubscriptionBody(body, 4)
+        val rows = ServerClassifier.mergeProviderUpdate(emptyList(), parsed.servers, 4, "lte:1")
+        assertEquals("Wrapped", parsed.title)
+        assertEquals("""{"rules":[]}""", parsed.routingJson)
+        assertEquals(listOf(ServerRole.NORMAL, ServerRole.AUTO, ServerRole.AUTO), rows.map { it.role })
+        assertEquals(listOf(true, true, false), rows.map { it.roleFromProvider })
+        assertEquals(link, rows.first().rawLink)
+        assertEquals(plain, rows.last().rawLink)
+    }
+
+    @Test
+    fun oneBrokenConfigDoesNotShiftTheNextProviderRole() {
+        val valid = """{"remarks":"North","outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"a.example","password":"sample"}]}}],"routing":{"rules":[]}}"""
+        val parsed = ConfigParser.parseSubscriptionBody("[{\"outbounds\":false},$valid]", 5)
+        val row = ServerClassifier.mergeProviderUpdate(emptyList(), parsed.servers, 5, "auto:2").single()
+        assertEquals(ServerRole.AUTO, row.role)
+        assertEquals(valid, row.rawJson)
+    }
+
+    @Test
+    fun providerBalancerIsNotExpandedIntoIndependentAutoCandidates() {
+        val pool = """{"remarks":"Provider","outbounds":[{"tag":"x1","protocol":"trojan","settings":{"servers":[{"address":"a.example"}]}},{"tag":"x2","protocol":"trojan","settings":{"servers":[{"address":"b.example"}]}}],"routing":{"balancers":[{"tag":"pool","selector":["x"]}]}}"""
+        val row = ConfigParser.parseSubscriptionBody(pool, 5).servers.single()
+        assertEquals(ServerRole.AUTO, row.role)
+        assertTrue(row.roleFromProvider)
+        assertEquals(pool, row.rawJson)
+    }
 
     @Test
     fun parsesBase64SubscriptionWithoutLineBreaks() {

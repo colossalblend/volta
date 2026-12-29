@@ -19,9 +19,6 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.URI
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -32,16 +29,7 @@ import java.util.concurrent.TimeoutException
  * Decides what the *local* network currently allows, so the app knows which server
  * group can work here.
  *
- * Six hosts are probed in parallel, each tried DNS → TCP:443 → TCP:80 → HTTPS HEAD →
- * HTTP HEAD, so a host that answers on any layer counts as reachable:
- *
- *  - Home probes — google.com, ars3nb.ru, calculator888.ru. Any of them answering
- *    means the open internet works: [NetworkRegime.OPEN], use Home servers.
- *  - LTE probes — vk.ru, ya.ru, appbank.pw. When only these answer the device sits
- *    behind a mobile whitelist: [NetworkRegime.WHITELIST_ONLY], use LTE servers.
- *
- * Nothing answering means there is no usable network at all, which is reported as
- * [NetworkRegime.BLOCKED] — the caller must not waste a ping sweep on it.
+ * HTTPS samples are group hints. Silence is inconclusive; the route monitor owns offline state.
  *
  * Volta's own requests never go through the system proxy it sets, so the probe describes
  * the real network even while the VPN is up.
@@ -64,7 +52,7 @@ class NetworkProbe(
         val localOk: Int,
         val localTotal: Int
     ) {
-        val hasAnyNetwork: Boolean get() = foreignOk > 0 || localOk > 0
+        val hasAnyNetwork: Boolean get() = regime != NetworkRegime.BLOCKED
     }
 
     /** All six hosts at once: an answer costs the slowest probe, not the sum. */
@@ -96,7 +84,7 @@ class NetworkProbe(
      * The connect-time variant: answers as soon as the answer is clear instead of
      * waiting for every probe to time out.
      *
-     *  - Any Home host answering settles it at once: open internet (typically <0.5 s).
+     *  - Two Home hosts answering settle it at once.
      *  - LTE hosts answering while no Home host has after [FAST_MIN_WAIT_MS] means a
      *    whitelist: blocked hosts never answer, so waiting out their whole timeout
      *    ladder (≈12 s) told us nothing new.
@@ -106,7 +94,7 @@ class NetworkProbe(
      * are still blocked in connect().
      */
     suspend fun runFast(): Outcome {
-        val started = System.currentTimeMillis()
+        val started = System.nanoTime()
         val results = ConcurrentHashMap<String, SiteProbeResult>()
         val probeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         val all = homeHosts.map { it to SiteCategory.FOREIGN } + lteHosts.map { it to SiteCategory.RU_WHITELIST }
@@ -118,9 +106,9 @@ class NetworkProbe(
         try {
             while (true) {
                 val done = results.values
-                if (done.any { it.category == SiteCategory.FOREIGN && it.reachable }) break
+                if (done.count { it.category == SiteCategory.FOREIGN && it.reachable } >= 2) break
                 val lteOk = done.any { it.category == SiteCategory.RU_WHITELIST && it.reachable }
-                if (lteOk && System.currentTimeMillis() - started >= FAST_MIN_WAIT_MS) break
+                if (lteOk && (System.nanoTime() - started) / 1_000_000 >= FAST_MIN_WAIT_MS) break
                 if (jobs.all { it.isCompleted }) break
                 delay(40)
             }
@@ -128,9 +116,7 @@ class NetworkProbe(
             probeScope.cancel()
         }
 
-        val probes = all.map { (host, category) ->
-            results[host.first] ?: SiteProbeResult(host.first, host.second, category, -1, false)
-        }
+        val probes = all.mapNotNull { (host, _) -> results[host.first] }
         val homeOk = probes.count { it.category == SiteCategory.FOREIGN && it.reachable }
         val lteOk = probes.count { it.category == SiteCategory.RU_WHITELIST && it.reachable }
         return Outcome(
@@ -164,10 +150,7 @@ class NetworkProbe(
     private suspend fun hostAttempt(host: String): Long = withContext(Dispatchers.IO) {
         if (resolve(host) < 0) return@withContext -1L
 
-        tcp(host, 443).takeIf { it >= 0 }?.let { return@withContext it }
-        tcp(host, 80).takeIf { it >= 0 }?.let { return@withContext it }
-        head("https://$host").takeIf { it >= 0 }?.let { return@withContext it }
-        head("http://$host")
+        head("https://$host")
     }
 
     // ------------------------------------------------------------------ helpers
@@ -186,19 +169,6 @@ class NetworkProbe(
         }
     }
 
-    private fun tcp(host: String, port: Int): Long {
-        val start = System.nanoTime()
-        return try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), TCP_TIMEOUT_MS)
-                if (!socket.isConnected) throw SocketTimeoutException("not connected")
-            }
-            elapsed(start)
-        } catch (_: Exception) {
-            -1L
-        }
-    }
-
     private fun head(url: String): Long {
         val start = System.nanoTime()
         var connection: HttpURLConnection? = null
@@ -207,11 +177,11 @@ class NetworkProbe(
                 requestMethod = "HEAD"
                 connectTimeout = TCP_TIMEOUT_MS
                 readTimeout = HTTP_TIMEOUT_MS.toInt()
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 useCaches = false
                 setRequestProperty("User-Agent", USER_AGENT)
             }
-            if (connection.responseCode in 200..399) elapsed(start) else -1L
+            if (connection.responseCode in 200..299) elapsed(start) else -1L
         } catch (_: Exception) {
             -1L
         } finally {
@@ -223,6 +193,8 @@ class NetworkProbe(
         ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
 
     companion object {
+        internal val UNKNOWN = Outcome(NetworkRegime.UNKNOWN, emptyList(), 0, 0, 0, 0)
+
         val HOME_HOSTS: List<Pair<String, String>> = listOf(
             "google.com" to "Google",
             "ars3nb.ru" to "ars3nb",
@@ -235,14 +207,10 @@ class NetworkProbe(
             "appbank.pw" to "appbank"
         )
 
-        /**
-         * Any Home host answering wins: whitelists never let google.com through, so a
-         * single success proves the open internet. Only LTE hosts → mobile whitelist.
-         */
         fun classify(homeOk: Int, lteOk: Int): NetworkRegime = when {
-            homeOk > 0 -> NetworkRegime.OPEN
-            lteOk > 0 -> NetworkRegime.WHITELIST_ONLY
-            else -> NetworkRegime.BLOCKED
+            homeOk >= 2 -> NetworkRegime.OPEN
+            homeOk == 0 && lteOk >= 2 -> NetworkRegime.WHITELIST_ONLY
+            else -> NetworkRegime.UNKNOWN
         }
 
         private const val ATTEMPTS = 2

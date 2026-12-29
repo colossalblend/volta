@@ -6,6 +6,7 @@ import com.ars3nb.volta.core.helper.ProxyHelper
 import com.ars3nb.volta.core.locale.AppLanguage
 import com.ars3nb.volta.core.locale.UiText
 import com.ars3nb.volta.core.locale.UiTextException
+import com.ars3nb.volta.core.routing.PerAppPolicy
 import com.ars3nb.volta.core.locale.uiText
 import com.ars3nb.volta.core.openflux.OpenFluxRunner
 import com.ars3nb.volta.core.stats.TrafficRecorder
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,6 +86,7 @@ class VoltaVpnService : VpnService() {
         const val EXTRA_HELPER_KIND = "helper_kind"
         const val EXTRA_HELPER_CONFIG = "helper_config"
         const val EXTRA_ORIGIN = "origin"
+        private const val EXTRA_SELECTION_REVISION = "selection_revision"
 
         private const val SOCKS_PORT_DEFAULT = 10808
         private const val HEALTH_ATTEMPTS = 3
@@ -193,6 +196,7 @@ class VoltaVpnService : VpnService() {
                 putExtra(EXTRA_HELPER_KIND, plan.helper?.kind)
                 putExtra(EXTRA_HELPER_CONFIG, plan.helper?.config)
                 putExtra(EXTRA_ORIGIN, plan.origin.name)
+                putExtra(EXTRA_SELECTION_REVISION, selectionRevision.get())
             }
             startInForeground(context, i)
         }
@@ -327,6 +331,7 @@ class VoltaVpnService : VpnService() {
     private var switchPending: ConnectionPlan? = null
     private var pausedStart: Attempt? = null
     private var lastUnderlying: Network? = null
+    private var callbackRegistered = false
     @Volatile
     private var networkRevision = 0
     @Volatile
@@ -378,6 +383,7 @@ class VoltaVpnService : VpnService() {
         usablePath = network
         networkRevision++
         cancelChecks()
+        runningPlan?.takeIf { it === wanted }?.let { publishExit(it, verified = false) }
         runCatching { setUnderlyingNetworks(network?.let { arrayOf(it) }) }
         if (network == null) runningPlan?.let { finishSwitch(it) }
         if (network != null && pausedStart != null) {
@@ -418,8 +424,9 @@ class VoltaVpnService : VpnService() {
         tun2Socks = Tun2Socks(this)
         TrafficRecorder.init(this)
         VpnNotificationHelper.ensureChannel(this)
-        runCatching { connectivity?.registerDefaultNetworkCallback(underlyingCallback) }
+        callbackRegistered = runCatching { checkNotNull(connectivity).registerDefaultNetworkCallback(underlyingCallback) }
             .onFailure { Log.w(TAG, "Default network callback unavailable", it) }
+            .isSuccess
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -429,9 +436,18 @@ class VoltaVpnService : VpnService() {
         when (intent?.action) {
             ACTION_CONNECT -> {
                 val plan = planOf(intent)
+                val revision = intent.getIntExtra(EXTRA_SELECTION_REVISION, selectionRevision.get())
                 // Foreground must be entered synchronously or Android kills the start.
                 enterForeground(plan.serverName, connecting = true)
-                if (TunnelRequests.isRepeat(_state.value, plan, wanted)) {
+                if (revision != selectionRevision.get()) {
+                    val staleSeq = requestSeq
+                    enqueue {
+                        if (staleSeq != requestSeq) return@enqueue
+                        if (wanted == null && !tunnelActive.get()) doDisconnect()
+                        else if (tunnelActive.get()) enterForeground(serverLabel, connecting = false)
+                    }
+                } else if (TunnelRequests.isRepeat(_state.value, plan, wanted)) {
+                    enterForeground(serverLabel, connecting = false)
                     Log.d(TAG, "Ignoring duplicate connect while state=${_state.value}")
                 } else {
                     val seq = acceptRequest(plan)
@@ -450,7 +466,7 @@ class VoltaVpnService : VpnService() {
                         // A newer connect or a disconnect came in meanwhile: theirs stands.
                         if (seq != requestSeq) return@enqueue
                         failoverAttempts = 0
-                        moveTo(plan, seq)
+                        moveTo(plan, seq, revision = revision)
                     }
                 }
             }
@@ -644,12 +660,45 @@ class VoltaVpnService : VpnService() {
             hasUnderlyingNetwork()
     }
 
+    /** The bridge may already be carrying packets while the new exit is still unverified. */
+    @Synchronized
+    private fun publishExit(plan: ConnectionPlan, verified: Boolean) {
+        val state = exitState(verified, !destroyed && wanted === plan) ?: return
+        if (!verified) {
+            _state.value = state
+            _connectedSince.value = 0L
+        } else {
+            if (_connectedSince.value == 0L) _connectedSince.value = System.currentTimeMillis()
+            _state.value = state
+        }
+        enterForeground(plan.serverName, connecting = !verified)
+    }
+
+    private suspend fun Attempt.selectionValid(): Boolean {
+        if (!selected() || selection != selectionRevision.get()) return false
+        val id = try {
+            (application as? VoltaApp)?.repository?.selectedServer?.first()?.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not verify selected exit", e)
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        return selected() && selectionMatches(plan.serverId, id, selection, selectionRevision.get())
+    }
+
+    private fun discardObsolete(check: Attempt) = enqueue {
+        if (check.selected() && runningPlan === check.plan && _state.value == VpnConnectionState.CONNECTING) {
+            fail(UiText.of(R.string.home_server_none))
+        }
+    }
+
     /** Starting, switching, changing networks and a traffic stall share one cancellable check. */
     @Synchronized
     private fun startHealthCheck(
         reason: UiText,
         initialDelayMs: Long = 2_500,
-        switching: Boolean = false,
         stall: TunnelStallPolicy.Signal? = null
     ) {
         val plan = runningPlan ?: return
@@ -657,7 +706,6 @@ class VoltaVpnService : VpnService() {
         if (stall != null && (healthJob?.isActive == true || recoveryJob?.isActive == true)) return
         healthJob?.cancel()
         val check = Attempt(plan)
-        if (switching) switchPending = plan
         val switched = switchPending === plan
         val client = when {
             stall != null -> stallProbeClient
@@ -672,11 +720,21 @@ class VoltaVpnService : VpnService() {
         activeChecks.incrementAndGet()
         healthJob = scope.launch {
             delay(initialDelayMs)
+            if (!check.selectionValid()) {
+                if (check.selected()) discardObsolete(check)
+                return@launch
+            }
             val ok = verifyTunnel(
                 attempts, if (switched || stall != null) SWITCH_RETRY_PAUSE_MS else 2_500,
                 { tunnelActive.get() && check.current() && stall?.current != false }
             ) { probeThroughTunnel(client) } ?: run {
-                if (switched && isActive && check.selected()) finishSwitch(plan)
+                if (isActive && check.selected() && check.selection != selectionRevision.get()) {
+                    discardObsolete(check)
+                } else if (switched && isActive && check.selected()) finishSwitch(plan)
+                return@launch
+            }
+            if (!check.selectionValid()) {
+                if (check.selected()) discardObsolete(check)
                 return@launch
             }
             if (!ok) {
@@ -689,6 +747,7 @@ class VoltaVpnService : VpnService() {
                 lastGoodPlan = plan
                 switchPending = null
                 finishSwitch(plan)
+                publishExit(plan, verified = true)
             }
             currentCoroutineContext().ensureActive()
             if (!check.current()) return@launch
@@ -715,16 +774,25 @@ class VoltaVpnService : VpnService() {
      * core (and its helpers) is replaced; otherwise the whole tunnel is rebuilt. Decided
      * here, under the lock, against what really runs.
      */
-    private suspend fun moveTo(plan: ConnectionPlan, seq: Int, previous: Attempt? = null) {
+    private suspend fun moveTo(
+        plan: ConnectionPlan, seq: Int, previous: Attempt? = null,
+        revision: Int = previous?.selection ?: selectionRevision.get()
+    ) {
         currentCoroutineContext().ensureActive()
         val attempt = synchronized(this) {
             if (destroyed || seq != requestSeq || previous?.current() == false) return
             generation++
             wanted = plan
+            pausedStart = null
             runningPlan = null
             switchPending = null
             recoveryJob = null
+            publishExit(plan, verified = false)
             Attempt(plan)
+        }
+        if (attempt.selection != revision || !attempt.selectionValid()) {
+            if (attempt.selected()) fail(UiText.of(R.string.home_server_none))
+            return
         }
         val next = TunnelRequests.tunOf(plan)
         // The interface and its bridge are what apps see; the core behind them may be
@@ -739,9 +807,38 @@ class VoltaVpnService : VpnService() {
         }
     }
 
+    private fun Attempt.canStart(): Boolean {
+        if (!selected()) return false
+        if (selection == selectionRevision.get()) return true
+        fail(UiText.of(R.string.home_server_none))
+        return false
+    }
+
+    /** A handover during native startup needs a fresh probe on the new path, never an old verdict. */
+    @Synchronized
+    private fun monitorCore(attempt: Attempt, switching: Boolean) {
+        if (!attempt.canStart()) return
+        if (!callbackRegistered) return fail(UiText.of(R.string.home_vpn_network_changed))
+        runningPlan = attempt.plan
+        tunnelActive.set(true)
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch { watchdog(attempt) }
+        if (switching) switchPending = attempt.plan
+        if (usablePath == null) {
+            finishSwitch(attempt.plan)
+            return
+        }
+        val delayMs = when {
+            attempt.path != networkRevision -> 1_000L
+            switching -> SWITCH_FIRST_PROBE_MS
+            else -> 2_500L
+        }
+        startHealthCheck(UiText.of(R.string.home_server_not_responding), delayMs)
+    }
+
     private suspend fun doConnect(attempt: Attempt) {
         val plan = attempt.plan
-        if (!attempt.selected()) return
+        if (!attempt.canStart()) return
         val name = plan.serverName
         if (plan.configJson.isBlank()) {
             fail(UiText.of(R.string.home_server_none))
@@ -754,7 +851,7 @@ class VoltaVpnService : VpnService() {
 
         try {
             cleanup()
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
 
             // An OpenFlux server: its helper must carry traffic before the core hands
             // anything to it. Waits for the carriers to reach the exit, or a captcha.
@@ -763,18 +860,18 @@ class VoltaVpnService : VpnService() {
                 startOpenFlux(plan.openFluxLink)
             }
             currentCoroutineContext().ensureActive()
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
             // AmneziaWG / Hysteria v1: the helper's proxy must listen before the core.
             plan.helper?.let { ProxyHelper.start(this, it).getOrThrow() }
             currentCoroutineContext().ensureActive()
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
 
             // The core comes up first. Raising the TUN before it would black-hole every
             // packet on the device while geodata is unpacked and the core boots.
             val core = newCore().also { xray = it }
             core.start(plan.configJson, tunFd = 0).getOrThrow()
             currentCoroutineContext().ensureActive()
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
 
             val tun = TunnelRequests.tunOf(plan)
             val useIpv6 = hasGlobalIpv6()
@@ -800,7 +897,7 @@ class VoltaVpnService : VpnService() {
                 builder.setMetered(false)
             }
 
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
             val fd = builder.establish()
                 ?: throw UiTextException(UiText.of(R.string.home_vpn_no_interface), this)
             tunFd = fd
@@ -812,17 +909,13 @@ class VoltaVpnService : VpnService() {
 
             currentCoroutineContext().ensureActive()
             if (!attempt.selected()) return
+            if (!attempt.selectionValid()) {
+                if (attempt.selected()) fail(UiText.of(R.string.home_server_none))
+                return
+            }
             runningTun = tun
-            runningPlan = plan
-            tunnelActive.set(true)
-            _state.value = VpnConnectionState.CONNECTED
-            _connectedSince.value = System.currentTimeMillis()
             _traffic.value = TrafficStats()
-            enterForeground(name, connecting = false)
-
-            watchdogJob?.cancel()
-            watchdogJob = scope.launch { watchdog(attempt) }
-            startHealthCheck(UiText.of(R.string.home_server_not_responding))
+            monitorCore(attempt, switching = false)
         } catch (e: CancellationException) {
             // The service is going away; its own cleanup takes what was started.
             throw e
@@ -845,11 +938,13 @@ class VoltaVpnService : VpnService() {
      */
     private suspend fun swapCore(attempt: Attempt) {
         val plan = attempt.plan
-        if (!attempt.selected()) return
+        if (!attempt.canStart()) return
         val name = plan.serverName
         // From the node that carries the tunnel now, or back onto it when a move away
         // never got as far as starting its core.
         _switching.value = TunnelRequests.switchingFor(_serverId.value, _serverName.value, _switching.value, plan)
+        _serverName.value = name
+        _serverId.value = plan.serverId
         watchdogJob?.cancel()
         synchronized(this) { healthJob?.cancel() }
         runCatching { xray?.stop() }
@@ -861,33 +956,25 @@ class VoltaVpnService : VpnService() {
             // apps wait instead of leaking past the tunnel.
             val openFluxLink = plan.openFluxLink
             if (openFluxLink.isNotBlank()) {
-                if (!OpenFluxRunner.connectedOn(openFluxLink)) {
-                    _state.value = VpnConnectionState.CONNECTING
-                    _serverName.value = name
-                    _serverId.value = plan.serverId
-                    enterForeground(name, connecting = true)
-                }
                 startOpenFlux(openFluxLink)
             } else {
                 OpenFluxRunner.stop()
             }
             currentCoroutineContext().ensureActive()
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
             // The same for the voltaproxy helper: needed, a different one, or none.
             val helper = plan.helper
             if (helper != null) ProxyHelper.start(this, helper).getOrThrow() else ProxyHelper.stop()
             currentCoroutineContext().ensureActive()
-            if (!attempt.selected()) return
+            if (!attempt.canStart()) return
             startSwappedCore(attempt)
             currentCoroutineContext().ensureActive()
             if (!attempt.selected()) return
-            runningPlan = plan
-            _serverName.value = name
-            _serverId.value = plan.serverId
-            _state.value = VpnConnectionState.CONNECTED
-            enterForeground(name, connecting = false)
-            watchdogJob = scope.launch { watchdog(attempt) }
-            startHealthCheck(UiText.of(R.string.home_server_not_responding), SWITCH_FIRST_PROBE_MS, switching = true)
+            if (!attempt.selectionValid()) {
+                if (attempt.selected()) fail(UiText.of(R.string.home_server_none))
+                return
+            }
+            monitorCore(attempt, switching = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -912,7 +999,7 @@ class VoltaVpnService : VpnService() {
         xray = null
         delay(SWAP_RETRY_PAUSE_MS)
         currentCoroutineContext().ensureActive()
-        if (!attempt.selected()) return
+        if (!attempt.canStart()) return
         val second = newCore().also { xray = it }
         second.start(configJson, tunFd = 0).getOrThrow()
     }
@@ -920,18 +1007,26 @@ class VoltaVpnService : VpnService() {
     private suspend fun recoverStartFailure(attempt: Attempt, reason: UiText, switching: Boolean) {
         currentCoroutineContext().ensureActive()
         if (!attempt.selected()) return
-        // A helper can fail while offline, before there is a running core to check.
-        if (!attempt.current()) {
-            if (attempt.selection != selectionRevision.get()) return fail(reason)
-            synchronized(this) {
-                if (!attempt.selected()) return
-                pausedStart = attempt
-                _state.value = VpnConnectionState.CONNECTING
-                if (hasUnderlyingNetwork()) resumeStart()
+        try {
+            if (attempt.current()) {
+                if (switching) switchFailed(attempt, reason) else failOver(reason, attempt)
             }
-            return
+        } finally {
+            // A handover can also interrupt the backoff or the repository lookup. No
+            // watchdog exists until the core starts, so retain the request for onAvailable.
+            if (currentCoroutineContext().isActive && attempt.selected() && runningPlan == null &&
+                _state.value == VpnConnectionState.CONNECTING
+            ) {
+                if (!callbackRegistered || attempt.selection != selectionRevision.get() || attempt.current()) {
+                    fail(reason)
+                } else synchronized(this) {
+                    if (attempt.selected()) {
+                        pausedStart = attempt
+                        if (hasUnderlyingNetwork()) resumeStart()
+                    }
+                }
+            }
         }
-        if (switching) switchFailed(attempt, reason) else failOver(reason, attempt)
     }
 
     private fun resumeStart() {
@@ -939,7 +1034,6 @@ class VoltaVpnService : VpnService() {
         enqueue {
             val fresh = synchronized(this) {
                 if (pausedStart !== paused || !paused.selected() || !hasUnderlyingNetwork()) return@enqueue
-                pausedStart = null
                 Attempt(paused.plan)
             }
             if (paused.selection != fresh.selection) return@enqueue fail(UiText.of(R.string.home_connect_failed))
@@ -998,7 +1092,7 @@ class VoltaVpnService : VpnService() {
         val plan = attempt.plan
         val stalls = TunnelStallPolicy()
         var path = networkRevision
-        var selection = selectionRevision.get()
+        var selection = attempt.selection
         var uplinkTotal = 0L
         var downlinkTotal = 0L
         var notificationTick = 0
@@ -1040,6 +1134,28 @@ class VoltaVpnService : VpnService() {
                 enterForeground(serverLabel, connecting = false)
             }
 
+            if (_state.value == VpnConnectionState.CONNECTING) {
+                if (recoveryJob?.isActive == true) {
+                    // A late reply or a quiet sample still vetoes a pending stall replacement.
+                    stalls.sample(SystemClock.elapsedRealtime(), upDelta, downDelta)
+                    continue
+                }
+                stalls.reset()
+                if (selection != selectionRevision.get()) {
+                    discardObsolete(attempt)
+                    return
+                }
+                if (usablePath != null && healthJob?.isActive != true &&
+                    hasUnderlyingNetwork() && attempt.selected()
+                ) {
+                    synchronized(this) {
+                        if (_state.value == VpnConnectionState.CONNECTING && attempt.selected() &&
+                            healthJob?.isActive != true && recoveryJob?.isActive != true
+                        ) startHealthCheck(UiText.of(R.string.home_server_not_responding), 0)
+                    }
+                }
+                continue
+            }
             if (path != networkRevision || selection != selectionRevision.get() || usablePath == null) {
                 path = networkRevision
                 selection = selectionRevision.get()
@@ -1078,6 +1194,7 @@ class VoltaVpnService : VpnService() {
         activeChecks.incrementAndGet()
         recoveryJob = enqueue {
             if (!check.current() || !tunnelActive.get() || stall?.current == false) return@enqueue
+            publishExit(check.plan, verified = false)
             if (switched || switchPending === check.plan) switchFailed(check, reason) else failOver(reason, check, stall)
         }
         recoveryJob?.invokeOnCompletion { activeChecks.decrementAndGet() }
@@ -1183,7 +1300,8 @@ class VoltaVpnService : VpnService() {
     private fun enterForeground(serverName: String, connecting: Boolean) {
         if (destroyed) return
         try {
-            startForeground(VpnNotificationHelper.NOTIFICATION_ID, buildNotification(serverName, connecting))
+            val pending = connecting || _state.value != VpnConnectionState.CONNECTED
+            startForeground(VpnNotificationHelper.NOTIFICATION_ID, buildNotification(serverName, pending))
         } catch (e: Exception) {
             Log.w(TAG, "foreground refused", e)
         }
@@ -1196,7 +1314,7 @@ class VoltaVpnService : VpnService() {
             context = applicationContext,
             serverName = serverName,
             connecting = connecting,
-            connected = !connecting && tunnelActive.get(),
+            connected = !connecting && tunnelActive.get() && _state.value == VpnConnectionState.CONNECTED,
             traffic = _traffic.value
         )
 
@@ -1240,29 +1358,18 @@ class VoltaVpnService : VpnService() {
      * disallowed lists, so the app is simply never in the allowed set.
      */
     private fun applyPerAppRules(builder: Builder, perAppMode: PerAppMode, perAppPackages: Set<String>) {
-        val packages = perAppPackages.filter { it.isNotBlank() && it != packageName }
-        when {
-            perAppMode == PerAppMode.INCLUDE && packages.isNotEmpty() -> {
-                val added = packages.count { pkg ->
-                    runCatching { builder.addAllowedApplication(pkg) }
-                        .onFailure { Log.w(TAG, "allowed app missing: $pkg") }
-                        .isSuccess
-                }
-                // None of the chosen apps is installed (say, a list restored on a new
-                // phone). An empty allowed list would put every app, this one too, into
-                // the tunnel and loop the core's own traffic: cover all but Volta instead.
-                if (added == 0) runCatching { builder.addDisallowedApplication(packageName) }
-            }
-
-            perAppMode == PerAppMode.EXCLUDE && packages.isNotEmpty() -> {
-                runCatching { builder.addDisallowedApplication(packageName) }
-                packages.forEach { pkg ->
-                    runCatching { builder.addDisallowedApplication(pkg) }
-                        .onFailure { Log.w(TAG, "disallowed app missing: $pkg") }
-                }
-            }
-
-            else -> runCatching { builder.addDisallowedApplication(packageName) }
+        fun installed(action: () -> Unit): Boolean = try {
+            action()
+            true
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            false
+        }
+        val applied = PerAppPolicy.apply(perAppMode, perAppPackages, packageName,
+            allow = { pkg -> installed { builder.addAllowedApplication(pkg) } },
+            disallow = { pkg -> installed { builder.addDisallowedApplication(pkg) } })
+        if (!applied) {
+            val message = if (perAppMode == PerAppMode.INCLUDE) R.string.routing_include_empty else R.string.home_vpn_no_interface
+            throw UiTextException(UiText.of(message), this)
         }
     }
 
@@ -1303,6 +1410,15 @@ private val PROBE_URLS = listOf(
     "https://www.gstatic.com/generate_204",
     "https://cp.cloudflare.com/generate_204"
 )
+
+internal fun exitState(verified: Boolean, current: Boolean): VpnConnectionState? = when {
+    !current -> null
+    verified -> VpnConnectionState.CONNECTED
+    else -> VpnConnectionState.CONNECTING
+}
+
+internal fun selectionMatches(id: Long, selected: Long?, revision: Int, latest: Int): Boolean =
+    id > 0 && id == selected && revision == latest
 
 /** Ordinary SOCKS is subject to direct routing. Never reuse a previous core's socket. */
 internal fun exitProbeClient(base: OkHttpClient): OkHttpClient = base.newBuilder()

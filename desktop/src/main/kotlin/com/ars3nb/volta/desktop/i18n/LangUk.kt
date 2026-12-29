@@ -247,7 +247,7 @@ object LangUk : Strings {
     override val failoverTitle: String = "Змінювати сервер у разі обриву"
     override val failoverHint: String = "Якщо сервер перестав відповідати, Volta перейде на інший."
     override val systemProxyTitle: String = "Системний проксі Windows"
-    override val systemProxyHint: String = "Браузери та більшість програм підуть через VPN. Вимкніть, якщо хочете спрямовувати програми на проксі вручну."
+    override val systemProxyHint: String = "Діє лише на програми, які використовують налаштування проксі Windows. Вимкніть, щоб налаштувати кожну програму окремо."
     override val localPortsLine: (Int, Int) -> String = { http, socks -> "Проксі Volta: HTTP 127.0.0.1:$http і SOCKS5 127.0.0.1:$socks" }
     override val secWindows: String = "Windows"
     override val autostartTitle: String = "Запускати разом із Windows"
@@ -298,7 +298,7 @@ object LangUk : Strings {
     override val trayConnect: String = "Підключити"
     override val trayDisconnect: String = "Вимкнути"
     override val trayExit: String = "Вихід"
-    override val trayTooltipOn: (String) -> String = { "Volta — захищено: $it" }
+    override val trayTooltipOn: (String) -> String = { "Volta — Підключено: $it" }
     override val trayTooltipOff: String = "Volta — вимкнено"
     override val byteUnits: List<String> = listOf("Б", "КБ", "МБ", "ГБ", "ТБ")
     override val perSecond: String = "/с"

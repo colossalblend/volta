@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">Primero los rápidos</string>
     <string name="servers_sort_name">Por nombre</string>
     <string name="servers_sort_subscription">Por suscripción</string>
+    <string name="servers_sort_stability">Más estables primero</string>
+    <string name="servers_filter_ai">Con etiqueta de IA</string>
+    <string name="servers_filter_no_ai">Sin etiqueta de IA</string>
+    <string name="servers_filter_gaming">Juegos</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">Protocolo</string>
+    <string name="servers_filter_transport">Transporte</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">Acciones del servidor</string>

@@ -28,6 +28,14 @@ object StartupLog {
     @Volatile
     private var file: File? = null
     private val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val record = Regex("""^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[\d+] """)
+    private val sensitive = Regex("""(?i)\bargs\b|volta://|update:\s*installer\b|volta setup\b.*started:""")
+
+    internal fun safeLine(text: String): String = when {
+        text.startsWith("update: installer ", ignoreCase = true) -> "update: setup started"
+        sensitive.containsMatchIn(text) -> "[redacted]"
+        else -> text
+    }
 
     fun init(paths: AppPaths) {
         file = paths.appLog
@@ -44,11 +52,13 @@ object StartupLog {
     @Synchronized
     fun line(text: String) {
         val f = file ?: return
-        runCatching { f.appendText("${LocalDateTime.now().format(stamp)} [${ProcessHandle.current().pid()}] $text\n", Charsets.UTF_8) }
+        runCatching { f.appendText("${LocalDateTime.now().format(stamp)} [${ProcessHandle.current().pid()}] ${safeLine(text)}\n", Charsets.UTF_8) }
     }
 
     fun tail(lines: Int): String = runCatching {
-        file?.takeIf { it.isFile }?.readLines(Charsets.UTF_8)?.takeLast(lines)?.joinToString("\n")
+        // Old versions logged raw arguments. Their continuation lines can start before this tail.
+        file?.takeIf { it.isFile }?.readLines(Charsets.UTF_8)?.takeLast(lines)
+            ?.filter { record.containsMatchIn(it) && !sensitive.containsMatchIn(it) }?.joinToString("\n")
     }.getOrNull().orEmpty()
 }
 
@@ -163,7 +173,7 @@ object CrashReport {
         fun prop(k: String) = System.getProperty(k).orEmpty()
         appendLine("Volta ${AppPaths.appVersion} (build ${prop("volta.versionCode").ifBlank { "0" }})")
         appendLine("Time:      ${LocalDateTime.now()}")
-        appendLine("Where:     $where (phase: $phase, window shown: $windowShown)")
+        appendLine(StartupLog.safeLine("Where:     $where (phase: $phase, window shown: $windowShown)"))
         appendLine("OS:        ${prop("os.name")} ${prop("os.version")} ${prop("os.arch")}; ${windowsBuild()}")
         appendLine("Session:   ${System.getenv("SESSIONNAME").orEmpty()}")
         appendLine("Java:      ${prop("java.vendor")} ${prop("java.runtime.version")} (${prop("java.home")})")
@@ -174,7 +184,7 @@ object CrashReport {
         appendLine("GPU:       ${gpus()}")
         appendLine("Memory:    max ${Runtime.getRuntime().maxMemory() / (1024 * 1024)} MB, cpus ${Runtime.getRuntime().availableProcessors()}")
         appendLine()
-        appendLine(stackOf(error))
+        stackOf(error).lineSequence().forEach { appendLine(StartupLog.safeLine(it)) }
         val tail = StartupLog.tail(40)
         if (tail.isNotBlank()) {
             appendLine("--- volta.log (last lines)")

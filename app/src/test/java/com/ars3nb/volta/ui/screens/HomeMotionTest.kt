@@ -1,0 +1,91 @@
+package com.ars3nb.volta.ui.screens
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ars3nb.volta.R
+import com.ars3nb.volta.core.openflux.OpenFluxRunner
+import com.ars3nb.volta.core.update.UpdateState
+import com.ars3nb.volta.data.model.ConnectMode
+import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.data.model.VpnConnectionState
+import com.ars3nb.volta.ui.ConnectPhase
+import com.ars3nb.volta.ui.SpeedHistory
+import com.ars3nb.volta.ui.VoltaUiState
+import com.ars3nb.volta.ui.components.RollingText
+import com.ars3nb.volta.ui.theme.LocalLiteMode
+import com.ars3nb.volta.ui.theme.VoltaTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w392dp-h850dp")
+class HomeMotionTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun enablingLiteDuringARollReplacesTheDigitsWithOneReading() {
+        var lite by mutableStateOf(false)
+        var time by mutableStateOf("00:59")
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            VoltaTheme {
+                CompositionLocalProvider(LocalLiteMode provides lite) {
+                    RollingText(time, MaterialTheme.typography.titleSmall, MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(32)
+        time = "01:00"
+        compose.mainClock.advanceTimeBy(64)
+        lite = true
+        compose.mainClock.advanceTimeBy(32)
+        compose.onNodeWithText("01:00").assertExists()
+        compose.onNodeWithText("9").assertDoesNotExist()
+    }
+
+    @Test
+    fun selectedServerKeepsTheFlagAndSeparatesTransportFromTheNumber() {
+        val node = ServerEntity(id = 1, remark = "🇮🇹 🤖 ♾️ Italy | TCP-2 (AI)", address = "test.invalid", port = 443)
+        home(VoltaUiState(selectedServer = node, servers = listOf(node)))
+        compose.onNodeWithText("🇮🇹", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Italy №2", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("VLESS · TCP", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun losingTheLastServerWhileConnectingDoesNotDisableCancellation() {
+        var taps = 0
+        home(VoltaUiState(vpnState = VpnConnectionState.CONNECTING)) { taps++ }
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.home_disc_busy)).performClick()
+        assertEquals(1, taps)
+    }
+
+    private fun home(state: VoltaUiState, toggle: () -> Unit = {}) {
+        compose.setContent {
+            VoltaTheme {
+                CompositionLocalProvider(LocalLiteMode provides true) {
+                    HomeContent(
+                        state = state, mode = ConnectMode.AUTO_HOME_LTE, phase = ConnectPhase.IDLE,
+                        speed = SpeedHistory(), pick = null, update = UpdateState.Idle,
+                        openFlux = OpenFluxRunner.Status.Idle, now = 0L,
+                        onToggle = toggle, onSelectMode = {}, onOpenServers = {}, onOpenImport = {},
+                        onOpenRouting = {}, onRecheckNetwork = {}, onInstallUpdate = {}
+                    )
+                }
+            }
+        }
+    }
+}

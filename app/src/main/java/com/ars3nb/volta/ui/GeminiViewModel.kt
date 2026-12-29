@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ars3nb.volta.VoltaApp
+import com.ars3nb.volta.core.gemini.GeminiAccess
 import com.ars3nb.volta.core.gemini.GeminiProbe
 import com.ars3nb.volta.core.gemini.GeminiResult
 import com.ars3nb.volta.core.vpn.VoltaVpnService
@@ -26,16 +27,20 @@ class GeminiViewModel(app: Application) : AndroidViewModel(app) {
 
     val results: StateFlow<Map<Long, GeminiResult>> = checks.results
     val running: StateFlow<Set<Long>> = checks.running
+    val access = checks.access
+    val directResult = checks.directResult
 
     val afterConnect: StateFlow<Boolean> = checks.afterConnect
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** The server the tunnel runs on, or null while it is not connected. */
-    val liveServerId: StateFlow<Long?> = combine(VoltaVpnService.state, VoltaVpnService.serverId) { state, id ->
-        id.takeIf { state == VpnConnectionState.CONNECTED && it > 0 }
+    val liveServerId: StateFlow<Long?> = combine(VoltaVpnService.state, VoltaVpnService.serverId,
+        VoltaVpnService.switching, access) { state, id, switching, snapshot ->
+        id.takeIf { state == VpnConnectionState.CONNECTED && switching == null && snapshot?.serverId == id }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun check(serverId: Long) = checks.check(serverId)
+    fun checkDirect(confirmed: GeminiAccess) = checks.checkDirect(confirmed)
 
     fun setAfterConnect(enabled: Boolean) = checks.setAfterConnect(enabled)
 

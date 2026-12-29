@@ -124,16 +124,14 @@ class AutoBalancer(
                 failStreak.coerceIn(0, 3) * FAIL_STREAK_PENALTY_MS
         }
 
-        private fun PingResult.throughExit() = type == PingType.REAL_DELAY && !estimate
-
         internal fun rank(server: ServerEntity, results: List<PingResult>): Ranked {
             // Never mix a carrier/host handshake into the exit's median or mask its losses.
-            val exit = results.filter { it.throughExit() }
+            val exit = results.filter { it.type == PingType.REAL_DELAY && !it.estimate }
             val samples = exit.ifEmpty { results }
             val quality = quality(samples.map { if (it.success) it.latencyMs else -1L })
             val figure = effectiveMs(quality, server.failStreak)
             val ok = figure >= 0
-            val confirmed = ok && exit.isNotEmpty()
+            val confirmed = exit.any { PingEngine.confirmsExchange(it) }
             return Ranked(
                 server = server,
                 latencyMs = quality.medianMs,
@@ -406,7 +404,7 @@ class AutoBalancer(
         // Stage two: the few fastest (and the holder) are measured again, so one lucky
         // sample cannot win and a jittery or lossy node loses to a steady one.
         val alive = judged.filter { first.getValue(it.id).let { r -> r.success && r.latencyMs > 0 } }
-            .sortedWith(compareBy<ServerEntity> { !first.getValue(it.id).throughExit() }
+            .sortedWith(compareBy<ServerEntity> { !PingEngine.confirmsExchange(first.getValue(it.id)) }
                 .thenBy { first.getValue(it.id).latencyMs }.thenBy { it.id })
         val finalists = alive.take(FINALISTS).let { top ->
             if (holder != null && holder in alive && top.none { it.id == holder.id }) top + holder else top

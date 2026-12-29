@@ -21,6 +21,7 @@ class RaceJudge(private val size: Int, private val graceMs: Long) {
     /** Contender [rank] answered ([ok]) or gave up, at [at] ms since the start. */
     fun record(rank: Int, ok: Boolean, latencyMs: Long, at: Long) {
         if (rank !in 0 until size || resolved[rank]) return
+        if (firstAnswerAt >= 0 && at - firstAnswerAt >= graceMs) return
         resolved[rank] = true
         if (ok) {
             answered[rank] = true

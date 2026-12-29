@@ -6,6 +6,7 @@ import com.ars3nb.volta.core.balancer.AutoBalancer
 import com.ars3nb.volta.core.balancer.LastWins
 import com.ars3nb.volta.core.balancer.SubscriptionScope
 import com.ars3nb.volta.core.gemini.GeminiChecks
+import com.ars3nb.volta.core.gemini.GeminiAccess
 import com.ars3nb.volta.core.gemini.GeminiProbe
 import com.ars3nb.volta.core.locale.UiText
 import com.ars3nb.volta.core.locale.uiText
@@ -48,6 +49,7 @@ import com.ars3nb.volta.core.vpn.CertPins
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ConnectMode
+import com.ars3nb.volta.data.model.IpInfo
 import com.ars3nb.volta.data.model.NetworkRegime
 import com.ars3nb.volta.data.model.PingResult
 import com.ars3nb.volta.data.model.PingType
@@ -73,6 +75,10 @@ import com.ars3nb.volta.desktop.data.SubscriptionFetcher
 import com.ars3nb.volta.desktop.i18n.I18n
 import com.ars3nb.volta.desktop.platform.Autostart
 import com.ars3nb.volta.desktop.platform.SystemProxy
+import com.ars3nb.volta.desktop.platform.WinApi
+import com.ars3nb.volta.desktop.platform.WindowsApi
+import com.sun.jna.platform.win32.IPHlpAPI
+import java.net.NetworkInterface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +95,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -97,6 +104,47 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
+
+private fun StoreData.pool(mode: ConnectMode): List<ServerEntity> {
+    val group = mode.scope ?: return emptyList()
+    val limit = SubscriptionScope.effective(settings.autoSubscription, settings.autoBySubscription, mode, false, subscriptions.map { it.id })
+    return AutoBalancer.poolFor(SubscriptionScope.pool(servers, limit, group), group)
+}
+
+private fun StoreData.target(server: ServerEntity, rollback: Boolean = false): ServerEntity? {
+    val manual = settings.connectMode == ConnectMode.MANUAL
+    val candidates = if (manual) servers else pool(settings.connectMode)
+    val current = candidates.firstOrNull { it.id == server.id && it.subscriptionId == server.subscriptionId } ?: return null
+    if (rollback && !ServerClassifier.isAutoCandidate(current)) return null
+    if (manual && !rollback && !current.isSelected) return null
+    if (current.role != server.role || ServerClassifier.stableKey(WindowsCompat.adapt(current)) !=
+        ServerClassifier.stableKey(WindowsCompat.adapt(server))) return null
+    return current
+}
+
+internal fun StoreData.confirmedExit(server: ServerEntity, checked: Boolean?, rollback: Boolean = false): StoreData? {
+    if (checked != true) return null
+    val live = target(server, rollback) ?: return null
+    val group = when (live.role) {
+        ServerRole.NORMAL -> BalancerScope.NORMAL.name
+        ServerRole.BYPASS_WHITELIST -> BalancerScope.BYPASS.name
+        ServerRole.AUTO -> null
+    }
+    return copy(
+        servers = servers.map { if (it.id == live.id) it.copy(isSelected = true, failStreak = 0) else it.copy(isSelected = false) },
+        remembered = if (settings.connectMode != ConnectMode.MANUAL && group != null) remembered + (group to live.id) else remembered
+    )
+}
+
+internal fun RuntimeState.withExitIp(source: LocalPorts, info: IpInfo?): RuntimeState =
+    if (ports === source && vpnState == VpnConnectionState.CONNECTED && switching == null && !info?.ip.isNullOrBlank())
+        copy(ipInfo = info) else this
+
+internal fun RuntimeState.canCompareDirect(wanted: Boolean, tunnelActive: Boolean, unrestricted: Boolean) =
+    vpnState == VpnConnectionState.DISCONNECTED && !wanted && !tunnelActive && unrestricted &&
+        !proxyActive && ports == null && switching == null && connectedServerId == null && connectedSince == 0L &&
+        phase == ConnectPhase.IDLE && !internet.blocksConnect
 
 /**
  * Volta for Windows in one object: the Android app's repository and view model together.
@@ -113,6 +161,7 @@ class VoltaController(
     val tunnel = Tunnel(core, paths, systemProxy)
     private val tester = DelayTester(core, paths.runDir)
     private val geoData = GeoDataManager(paths.assetDir)
+    private val geoRequests = java.util.concurrent.ConcurrentHashMap<Long, Any>()
 
     private val runtime = MutableStateFlow(RuntimeState())
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -170,7 +219,8 @@ class VoltaController(
             val rt = runtime.value
             val id = rt.connectedServerId
             val port = tunnel.ports?.exitCheck
-            if (rt.vpnState == VpnConnectionState.CONNECTED && id != null && port != null) GeminiChecks.Live(id, port) else null
+            if (rt.vpnState == VpnConnectionState.CONNECTED && rt.switching == null && rt.ports === tunnel.ports &&
+                id != null && port != null) GeminiChecks.Live(id, port) else null
         },
         load = { store.value.geminiResults },
         save = { json -> store.update { it.copy(geminiResults = json) } }
@@ -183,7 +233,120 @@ class VoltaController(
     @Volatile
     private var trafficFlushedAt = 0L
     private val connectLock = Mutex()
-    private var connectJob: Job? = null
+    @Volatile private var connectJob: Job? = null
+    @Volatile private var generation = 0L
+    @Volatile private var wanted = false
+    @Volatile private var closed = false
+    @Volatile private var verified: ServerEntity? = null
+    @Volatile private var verifiedPorts: LocalPorts? = null
+    private var pathJob: Job? = null
+    private var ipJob: Job? = null
+
+    private val geminiPath = MutableStateFlow<InternetCheck.Event?>(null)
+    private val geminiRevision = MutableStateFlow(0L)
+    @Volatile private var geminiConfig = 0L
+
+    private fun revokeGemini() {
+        gemini.updateAccess(null)
+        geminiRevision.update { it + 1 }
+    }
+
+    // Unknown proxy settings, virtual adapters and tunnel interfaces all fail closed.
+    private fun unrestrictedNetwork(): Boolean {
+        if (!WinApi.isWindows || paths.proxyBackup.exists()) return false
+        return try {
+            val proxy = WindowsApi.read()
+            if (proxy.flags != WinApi.PROXY_TYPE_DIRECT || proxy.proxyEnable == 1 || !proxy.autoConfigUrl.isNullOrBlank()) return false
+            val adapters = NetworkInterface.getNetworkInterfaces()?.toList()?.filter { it.isUp && !it.isLoopback }
+                ?: return false
+            // MIB_IF_ROW2: only HardwareInterface and ConnectorPresent may be set.
+            adapters.isNotEmpty() && adapters.all { adapter ->
+                val row = IPHlpAPI.MIB_IF_ROW2().apply { InterfaceIndex = adapter.index }
+                !adapter.isVirtual && adapter.index > 0 && IPHlpAPI.INSTANCE.GetIfEntry2(row) == 0 &&
+                    row.TunnelType == 0 && row.OperStatus == 1 && (row.InterfaceAndOperStatusFlags.toInt() and 0xff) == 5
+            }
+        } catch (_: Exception) { false } catch (_: LinkageError) { false }
+    }
+
+    private fun directReady(rt: RuntimeState): Boolean = rt.canCompareDirect(wanted || closed,
+        tunnel.isRunning || tunnel.ports != null || verified != null || verifiedPorts != null,
+        unrestricted = true) && unrestrictedNetwork()
+
+    private fun verifiedExit(rt: RuntimeState): Boolean {
+        val server = verified ?: return false
+        return wanted && !closed && rt.vpnState == VpnConnectionState.CONNECTED && rt.switching == null &&
+            !rt.routingDirty && rt.connectedServerId == server.id && rt.ports != null && rt.ports === verifiedPorts &&
+            rt.ports === tunnel.ports && tunnel.isRunning && store.value.target(server) != null
+    }
+
+    private fun observeGemini() {
+        gemini.routeCurrent = { access ->
+            val path = geminiPath.value
+            val rt = runtime.value
+            !closed && generation == access.attemptId && geminiConfig == access.configurationGeneration &&
+                path != null && path.generation == access.networkGeneration && path.path == InternetCheck.path() &&
+                !path.path.status.blocksConnect && access.mode == settings.connectMode && access.subscriptionId == autoLimit() &&
+                if (access.serverId == null) directReady(rt) else verifiedExit(rt)
+        }
+        scope.launch(Dispatchers.IO) {
+            val connection = runtime.map { rt -> listOf(rt.vpnState, rt.connectedServerId, rt.connectedSince,
+                rt.switching, rt.ports, rt.proxyActive, rt.routingDirty, rt.internet, rt.phase) }.distinctUntilChanged()
+            val config = store.data.map { d ->
+                val s = d.settings
+                listOf(d.subscriptions, d.routingProfiles, s.connectMode, s.autoBySubscription, s.autoSubscription,
+                    s.adBlock, s.blockTorrents, s.localDns, s.bypassSites, s.systemProxy, s.httpPort, s.socksPort,
+                    d.servers.map { it.copy(lastPingAt = 0, latencyMs = -1, ewmaMs = -1, failStreak = 0, isFavorite = false) })
+            }.distinctUntilChanged()
+            combine(connection, config, geminiPath, geminiRevision) { _, _, path, tick -> path to tick }
+                .collectLatest { (event, tick) ->
+                    gemini.updateAccess(null)
+                    val version = ++geminiConfig
+                    if (closed || event == null || event.path.status.blocksConnect) return@collectLatest
+                    val epoch = generation
+                    delay(400)
+                    val rt = runtime.value
+                    val up = verifiedExit(rt)
+                    val off = !up && directReady(rt)
+                    if ((!up && !off) || event.path != InternetCheck.path()) return@collectLatest
+                    synchronized(this@VoltaController) {
+                        if (closed || epoch != generation || event != geminiPath.value || tick != geminiRevision.value ||
+                            rt.vpnState != runtime.value.vpnState || runtime.value.switching != null || off && wanted) return@synchronized
+                        gemini.updateAccess(GeminiAccess(event.generation, epoch, settings.connectMode, autoLimit(), version,
+                            rt.vpnState, rt.connectedServerId, rt.ports?.exitCheck, off))
+                    }
+                }
+        }
+    }
+
+    private inner class Attempt(val job: Job?) {
+        val epoch = generation
+        var checkedPorts: LocalPorts? = null
+            private set
+        val path = InternetCheck.path()
+        val snapshot = store.value
+        val mode = snapshot.settings.connectMode
+
+        fun current(d: StoreData = store.value): Boolean = !closed && job?.isActive == true && generation == epoch &&
+            mode == d.settings.connectMode && snapshot.settings.autoSubscription == d.settings.autoSubscription &&
+            snapshot.settings.autoBySubscription == d.settings.autoBySubscription && snapshot.subscriptions == d.subscriptions &&
+            !path.status.blocksConnect && path == InternetCheck.path()
+
+        fun check(server: ServerEntity? = null, rollback: Boolean = false) {
+            if (!current() || !wanted || (server != null && store.value.target(server, rollback) == null))
+                throw CancellationException("Superseded connection")
+        }
+
+        suspend fun verify(): Boolean {
+            check()
+            checkedPorts = null
+            val source = tunnel.ports ?: return false
+            val passed = tunnel.checkQuick()
+            check()
+            if (!passed || source !== tunnel.ports) return false
+            checkedPorts = source
+            return true
+        }
+    }
     private var trafficJob: Job? = null
     private var guardJob: Job? = null
     private var refineJob: Job? = null
@@ -202,6 +365,7 @@ class VoltaController(
             _notices.tryEmit(Res.string(R.string.servers_openflux_captcha_title))
         }
         // «Проверять Gemini после подключения»: the server the tunnel settles on, once up.
+        observeGemini()
         gemini.start(
             ui.map { st ->
                 val id = st.runtime.connectedServerId
@@ -230,6 +394,7 @@ class VoltaController(
 
     /** After the window is up: what the settings ask for at launch. */
     fun startup() {
+        val startupGeneration = generation
         scope.launch(Dispatchers.IO) {
             runtime.update { it.copy(coreVersion = core.version(), autostart = Autostart.isEnabled()) }
             Autostart.refreshPath()
@@ -239,16 +404,22 @@ class VoltaController(
             if (settings.refreshOnLaunch && store.value.subscriptions.isNotEmpty()) {
                 runCatching { refreshAllInternal(quiet = true) }
             }
-            if (settings.autoConnect && store.value.servers.isNotEmpty() && !ui.value.isConnected) {
-                connect()
-            } else {
-                if (settings.pingOnStart) launch { runCatching { probeNetworkInternal() } }
-                launch { refreshIp() }
+            synchronized(this@VoltaController) {
+                if (startupGeneration != generation || closed || wanted) return@launch
+                if (settings.autoConnect && store.value.servers.isNotEmpty() && !ui.value.isConnected) {
+                    connect()
+                } else if (settings.pingOnStart) launch { probeNetworkInternal() }
             }
         }
         // Is there a network at all: the home screen says so, a connect is not started.
-        scope.launch {
-            InternetCheck.watch().collect { status -> runtime.update { it.copy(internet = status) } }
+        pathJob = scope.launch(Dispatchers.IO) {
+            InternetCheck.watchPaths().collect { event ->
+                revokeGemini()
+                val status = event.path.status
+                runtime.update { it.copy(internet = status) }
+                if (event.generation > 1 || (wanted && status.blocksConnect)) onPathChanged(status)
+                geminiPath.value = event
+            }
         }
         // Updates: once at start, then every few hours, each new build announced once.
         scope.launch(Dispatchers.IO) {
@@ -283,6 +454,12 @@ class VoltaController(
 
     /** Before the process ends: the tunnel down and the user's proxy back. */
     fun shutdown() {
+        closed = true
+        revokeGemini()
+        wanted = false
+        generation++
+        pathJob?.cancel()
+        ipJob?.cancel()
         connectJob?.cancel()
         switcher.cancel()
         refineJob?.cancel()
@@ -349,9 +526,9 @@ class VoltaController(
 
     /** «Авто по подпискам». Switching it off lifts a limit the tunnel was picked under. */
     fun setAutoBySubscription(v: Boolean) {
-        val limited = settings.autoSubscription > 0
+        if (v == settings.autoBySubscription) return
         updateSettings { it.copy(autoBySubscription = v) }
-        if (!v && limited) moveIfAuto()
+        scopeChanged()
     }
 
     /**
@@ -361,7 +538,17 @@ class VoltaController(
     fun setAutoSubscription(subscriptionId: Long) {
         if (settings.autoSubscription == subscriptionId) return
         updateSettings { it.copy(autoSubscription = subscriptionId.coerceAtLeast(0)) }
-        moveIfAuto()
+        scopeChanged()
+    }
+
+    @Synchronized
+    private fun scopeChanged() {
+        generation++
+        revokeGemini()
+        if (!wanted) return
+        if (connectJob?.isActive == true || runtime.value.switching != null || runtime.value.vpnState == VpnConnectionState.CONNECTING)
+            onPathChanged(InternetCheck.status())
+        else moveIfAuto()
     }
 
     fun setLocalDns(v: Boolean) {
@@ -423,55 +610,88 @@ class VoltaController(
         }
     }
 
+    @Synchronized
     fun connect() {
-        if (connectJob?.isActive == true) return
+        if (closed || connectJob?.isActive == true || runtime.value.vpnState == VpnConnectionState.DISCONNECTING ||
+            runtime.value.switching != null) return
+        generation++
+        wanted = true
+        revokeGemini()
         // No network at all: say so instead of spinning through a pick that can't work.
-        if (InternetCheck.status().blocksConnect) {
-            message(Res.string(R.string.network_connect_none))
+        val status = InternetCheck.status()
+        if (status.blocksConnect) {
+            onPathChanged(status)
             return
         }
         refineJob?.cancel()
         connectJob = scope.launch { runConnect() }
-        watchInternetWhileConnecting(connectJob)
     }
 
-    /** The network going away while the disc still connects stops the attempt, with the reason. */
-    private fun watchInternetWhileConnecting(job: Job?) {
-        job ?: return
-        scope.launch {
-            while (job.isActive) {
-                delay(2_000)
-                if (job.isActive && runtime.value.vpnState == VpnConnectionState.CONNECTING &&
-                    InternetCheck.status().blocksConnect
-                ) {
-                    job.cancel()
-                    message(Res.string(R.string.network_connect_none))
-                    return@launch
+    /** Keep an established proxy in place until the path returns or the user disconnects. */
+    @Synchronized
+    private fun onPathChanged(status: InternetCheck.Status) {
+        val epoch = ++generation
+        revokeGemini()
+        lastNetwork = null
+        sweepJob?.cancel()
+        ipJob?.cancel()
+        refineJob?.cancel()
+        runtime.update { it.copy(internet = status, ipInfo = null, probes = emptyList(), pick = null, serverCheck = null) }
+        if (closed || !wanted) return
+        connectJob?.cancel()
+        guardJob?.cancel()
+        switcher.cancel()
+        runtime.update { it.copy(vpnState = VpnConnectionState.CONNECTING, phase = ConnectPhase.PROBING,
+            switching = null, connectedServerId = null, error = if (status.blocksConnect) I18n.s.errNoInternet else null) }
+        if (status.blocksConnect) return
+        connectJob = scope.launch(Dispatchers.IO) {
+            delay(600)
+            connectLock.withLock {
+                if (!wanted || epoch != generation) return@withLock
+                val attempt = Attempt(coroutineContext[Job])
+                attempt.check()
+                if (verified != null && verifiedPorts !== tunnel.ports) {
+                    verified = null
+                    verifiedPorts = null
                 }
+                val live = verified?.let { store.value.target(it) }
+                if (live != null && tunnel.isRunning && verifiedPorts === tunnel.ports) {
+                    val ok = switchCheck(attempt)
+                    attempt.check(live)
+                    if (ok) {
+                        onSwitched(live, SwitchOrigin.MANUAL, attempt)
+                        return@withLock
+                    }
+                }
+                connectLocked(fixed = live?.id?.takeIf { !settings.autoFailover })
             }
         }
     }
 
     /** Stops a connect in progress; runConnect cleans up after itself. */
     fun cancelConnect() {
-        connectJob?.cancel()
-        connectJob = null
+        disconnect()
         message(I18n.s.msgConnectCancelled)
     }
 
+    @Synchronized
     fun disconnect() {
+        wanted = false
+        generation++
+        revokeGemini()
+        guardJob?.cancel()
+        ipJob?.cancel()
         connectJob?.cancel()
         connectJob = null
         switcher.cancel()
         refineJob?.cancel()
         runtime.update {
-            it.copy(vpnState = VpnConnectionState.DISCONNECTING, phase = ConnectPhase.IDLE, switching = null)
+            it.copy(vpnState = VpnConnectionState.DISCONNECTING, phase = ConnectPhase.IDLE, switching = null, ipInfo = null)
         }
         scope.launch(Dispatchers.IO) {
             // After whatever still held the tunnel (a switch being checked) has let go.
             connectLock.withLock {
                 stopTunnel()
-                lastGoodId = null
                 runtime.update {
                     it.copy(
                         vpnState = VpnConnectionState.DISCONNECTED,
@@ -486,11 +706,12 @@ class VoltaController(
                     )
                 }
             }
-            refreshIp()
         }
     }
 
     private fun stopTunnel() {
+        verified = null
+        verifiedPorts = null
         trafficJob?.cancel()
         guardJob?.cancel()
         tunnel.stop(restoreProxy = true)
@@ -523,10 +744,11 @@ class VoltaController(
         return null
     }
 
+    @Synchronized
     fun setConnectMode(mode: ConnectMode) {
+        if (mode == settings.connectMode && connectJob?.isActive == true) return
         updateSettings { it.copy(connectMode = mode) }
-        // A live tunnel follows the new mode by itself, shown as a switch, never as off.
-        if (mode != ConnectMode.MANUAL) moveIfAuto()
+        scopeChanged()
     }
 
     /**
@@ -535,7 +757,11 @@ class VoltaController(
      * servers moves the tunnel once, to the last one), and the screen says "switching
      * to …" from the first click on. The tunnel stays up all the while.
      */
+    @Synchronized
     fun selectServer(id: Long) {
+        if (store.value.servers.none { it.id == id }) return
+        generation++
+        revokeGemini()
         updateSettings { it.copy(connectMode = ConnectMode.MANUAL) }
         store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == id) }) }
         refineJob?.cancel()
@@ -561,7 +787,12 @@ class VoltaController(
     }
 
     /** Connects to [id] at once, whatever the mode; a live tunnel moves there without a pause. */
+    @Synchronized
     fun connectTo(id: Long) {
+        if (closed || runtime.value.vpnState == VpnConnectionState.DISCONNECTING || store.value.servers.none { it.id == id }) return
+        wanted = true
+        generation++
+        revokeGemini()
         updateSettings { it.copy(connectMode = ConnectMode.MANUAL) }
         store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == id) }) }
         refineJob?.cancel()
@@ -593,8 +824,8 @@ class VoltaController(
     )
 
     /** What an auto pick for [scope] may choose from. */
-    private fun autoPool(servers: List<ServerEntity>, scope: BalancerScope?): List<ServerEntity> =
-        SubscriptionScope.pool(servers, autoLimit(), scope)
+    private fun autoPool(servers: List<ServerEntity>, scope: BalancerScope): List<ServerEntity> =
+        AutoBalancer.poolFor(SubscriptionScope.pool(servers, autoLimit(), scope), scope)
 
     /**
      * The whole connect: pick the server (auto modes race the best-known nodes), raise
@@ -605,43 +836,55 @@ class VoltaController(
     private suspend fun runConnect(fixed: Long? = null) = connectLock.withLock { connectLocked(fixed) }
 
     private suspend fun connectLocked(fixed: Long? = null, exclude: Long? = null) {
+        if (closed || !wanted) return
+        val attempt = Attempt(coroutineContext[Job])
         val s = I18n.s
         runtime.update {
-            it.copy(vpnState = VpnConnectionState.CONNECTING, phase = ConnectPhase.PREPARING, error = null, switching = null)
+            it.copy(vpnState = VpnConnectionState.CONNECTING, phase = ConnectPhase.PREPARING, error = null,
+                switching = null, ipInfo = null, connectedServerId = null)
         }
         try {
+            attempt.check()
             if (!core.isPresent) error(s.errCoreMissing)
             withContext(Dispatchers.IO) { core.prepareAssets() }
+            attempt.check()
             val all = store.value.servers
             if (all.isEmpty()) error(s.errNoServerToConnect)
             val mode = settings.connectMode
             val candidates: List<ServerEntity> = when {
-                fixed != null -> listOfNotNull(all.firstOrNull { it.id == fixed })
+                fixed != null -> listOfNotNull(all.firstOrNull { it.id == fixed }?.let { store.value.target(it) })
                 mode == ConnectMode.MANUAL -> listOfNotNull(all.firstOrNull { it.isSelected } ?: run {
                     error(s.errChooseServer)
                 })
-                else -> pickForMode(mode, exclude)
+                else -> pickForMode(mode, exclude, attempt)
             }
+            attempt.check()
             if (candidates.isEmpty()) error(s.errNoServerToConnect)
             runtime.update { it.copy(phase = ConnectPhase.IDLE) }
 
             var lastError: String? = null
             for ((index, server) in candidates.withIndex()) {
-                val outcome = withContext(Dispatchers.IO) { raise(server, strict = candidates.size > 1) }
+                attempt.check(server)
+                val outcome = withContext(Dispatchers.IO) { raise(server, attempt) }
+                attempt.check(server)
                 if (outcome == null) {
                     val auto = fixed == null && mode != ConnectMode.MANUAL
-                    onConnected(server, auto = auto)
+                    onConnected(server, attempt)
                     if (index > 0) message(s.msgPicked(server.remark))
                     if (auto && lastPickWasQuick) refineAfterConnect(mode)
                     return
                 }
                 lastError = outcome
-                markFailed(server.id)
             }
             throw IllegalStateException(lastError ?: s.errNothingAnswered)
         } catch (e: CancellationException) {
             // Whatever was half raised goes down again, and the user's proxy comes back.
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { stopTunnel() }
+            if (generation != attempt.epoch || !wanted) throw e
+            if (!attempt.current()) {
+                if (attempt.job?.isActive == true && !attempt.path.status.blocksConnect) onPathChanged(InternetCheck.status())
+                throw e
+            }
             runtime.update {
                 it.copy(
                     vpnState = VpnConnectionState.DISCONNECTED,
@@ -654,7 +897,8 @@ class VoltaController(
             }
             throw e
         } catch (e: Exception) {
-            withContext(Dispatchers.IO) { stopTunnel() }
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { stopTunnel() }
+            if (!attempt.current() || !wanted) return
             runtime.update {
                 it.copy(
                     vpnState = VpnConnectionState.ERROR,
@@ -676,6 +920,7 @@ class VoltaController(
     /** The network as the last pick found it, so the comparison after it needn't ask again. */
     @Volatile
     private var lastNetwork: NetworkProbe.Outcome? = null
+    @Volatile private var networkMeasuredAt = 0L
 
     /**
      * Auto modes, the Android way: the node that worked here last and the best ones on
@@ -683,36 +928,40 @@ class VoltaController(
      * the next best two behind it. Only when nothing was ever measured does the group
      * get measured before connecting. [exclude]: a node that has just failed.
      */
-    private suspend fun pickForMode(mode: ConnectMode, exclude: Long? = null): List<ServerEntity> {
+    private suspend fun pickForMode(mode: ConnectMode, exclude: Long? = null, attempt: Attempt): List<ServerEntity> {
+        attempt.check()
         val s = I18n.s
         val scope = mode.scope ?: BalancerScope.ALL
         val all = autoPool(store.value.servers, scope).filter { it.id != exclude }.map(WindowsCompat::adapt)
+        if (all.isEmpty()) error(s.errGroupEmpty)
         val current = all.firstOrNull { it.isSelected }
         val remembered = store.value.remembered.mapNotNull { (k, v) ->
             runCatching { BalancerScope.valueOf(k) to v }.getOrNull()
         }.toMap()
         val balancer = AutoBalancer(engine(), NetworkProbe())
-        // Home+LTE asks the network first. The fast probe answers as soon as one Home
-        // site does, instead of sitting out the timeouts of the ones a network blocks.
+        // Never repeat direct site probes behind a running tunnel. Both groups remain eligible.
         val network = if (scope == BalancerScope.ALL) {
             runtime.update { it.copy(phase = ConnectPhase.PROBING) }
-            NetworkProbe().runFast().also { outcome ->
+            (if (tunnel.isRunning) NetworkProbe.UNKNOWN else NetworkProbe().runFast()).also { outcome ->
+                attempt.check()
                 store.update { it.copy(networkRegime = outcome.regime) }
                 runtime.update { it.copy(probes = outcome.probes) }
             }
         } else null
         lastNetwork = network
+        networkMeasuredAt = System.nanoTime()
         val decision = balancer.choose(
             servers = all,
             scope = scope,
             current = current,
             pingType = settings.pingType,
-            onPhase = { phase -> runtime.update { it.copy(phase = ConnectPhase.of(phase)) } },
+            onPhase = { phase -> attempt.check(); runtime.update { it.copy(phase = ConnectPhase.of(phase)) } },
             remembered = remembered,
             quick = true,
             knownNetwork = network
         )
-        applyDecision(decision)
+        attempt.check()
+        applyDecision(decision, attempt)
         lastPickWasQuick = decision.quick
         if (decision.regime == NetworkRegime.BLOCKED && decision.ranked.isEmpty()) error(s.errNoInternet)
         val selected = decision.selected ?: error(
@@ -727,7 +976,9 @@ class VoltaController(
         } else {
             decision.ranked.filter { it.ok && it.server.id != selected.id }.map { it.server }
         }
-        return (listOf(selected) + runnersUp.take(2)).distinctBy { it.id }
+        val reserves = all.filter { it.role != selected.role && ConfigBuilder.canDial(it) }.sortedBy { it.score }
+        return (listOf(selected) + reserves.take(1) + runnersUp + all.filter { ConfigBuilder.canDial(it) })
+            .distinctBy { it.id }.take(3)
     }
 
     /**
@@ -738,6 +989,7 @@ class VoltaController(
     private fun refineAfterConnect(mode: ConnectMode) {
         refineJob?.cancel()
         refineJob = scope.launch(Dispatchers.IO) {
+            val attempt = Attempt(coroutineContext[Job])
             delay(REFINE_DELAY_MS)
             if (!ui.value.isConnected || runtime.value.switching != null || settings.connectMode != mode) return@launch
             val scopeOf = mode.scope ?: BalancerScope.ALL
@@ -754,18 +1006,21 @@ class VoltaController(
                     pingType = settings.pingType,
                     remembered = remembered,
                     quick = false,
-                    knownNetwork = lastNetwork
+                    knownNetwork = lastNetwork?.takeIf { System.nanoTime() - networkMeasuredAt in 0..15_000_000_000L }
+                        ?: NetworkProbe.UNKNOWN
                 )
-            }.getOrNull() ?: return@launch
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return@launch
             if (!isActive || !ui.value.isConnected || settings.connectMode != mode) return@launch
-            applyDecision(decision)
+            attempt.check()
+            applyDecision(decision, attempt)
             val pick = decision.selected ?: return@launch
-            if (!decision.switched || pick.id == runtime.value.connectedServerId) return@launch
+            if (!decision.switched || decision.retryLater || pick.id == runtime.value.connectedServerId) return@launch
+            if (!settings.autoFailover || settings.pingType == PingType.TCP || decision.ranked.none { it.server.id == live && it.ok }) return@launch
             connectLock.withLock {
                 if (!ui.value.isConnected || runtime.value.switching != null || settings.connectMode != mode) return@withLock
                 if (runtime.value.connectedServerId == pick.id) return@withLock
-                val target = store.value.servers.firstOrNull { it.id == pick.id } ?: return@withLock
-                hotSwap(target, SwitchOrigin.AUTO)
+                attempt.check(pick)
+                hotSwap(pick, SwitchOrigin.AUTO, attempt)
             }
         }
     }
@@ -776,7 +1031,7 @@ class VoltaController(
      * is another node. Not connected: nothing to do, the next connect picks.
      */
     private fun moveIfAuto() {
-        if (!ui.value.isConnected || settings.connectMode == ConnectMode.MANUAL) return
+        if (!wanted || !ui.value.isConnected || settings.connectMode == ConnectMode.MANUAL) return
         if (connectJob?.isActive == true) return
         refineJob?.cancel()
         switcher.cancel()
@@ -784,38 +1039,43 @@ class VoltaController(
         connectJob = scope.launch {
             connectLock.withLock {
                 if (!ui.value.isConnected) return@withLock
+                val attempt = Attempt(coroutineContext[Job])
                 val picked = try {
-                    pickForMode(mode)
+                    pickForMode(mode, attempt = attempt)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (!attempt.current() || !wanted) return@withLock
                     runtime.update { it.copy(phase = ConnectPhase.IDLE) }
                     message(e.userMessage(I18n.s.errNothingAnswered))
+                    if (verified?.let { store.value.target(it) } == null) disconnect()
                     return@withLock
                 }
                 runtime.update { it.copy(phase = ConnectPhase.IDLE) }
                 val target = picked.firstOrNull() ?: return@withLock
+                attempt.check(target)
                 if (target.id == runtime.value.connectedServerId) {
                     store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == target.id) }) }
                     return@withLock
                 }
-                hotSwap(store.value.servers.firstOrNull { it.id == target.id } ?: target, SwitchOrigin.AUTO)
+                hotSwap(target, SwitchOrigin.AUTO, attempt)
             }
             if (lastPickWasQuick && ui.value.isConnected && runtime.value.switching == null) refineAfterConnect(mode)
         }
     }
 
     /** Writes an auto pick back: the measurements, the network and the summary card. */
-    private fun applyDecision(decision: AutoBalancer.Decision) {
+    private fun applyDecision(decision: AutoBalancer.Decision, attempt: Attempt) {
         val byId = decision.ranked.associateBy { it.server.id }
         store.update { d ->
+            if (!attempt.current(d)) return@update d
             d.copy(
                 servers = d.servers.map { server ->
                     val r = byId[server.id] ?: return@map server
+                    if (!r.ok || !ServerClassifier.isAutoCandidate(server)) return@map server
                     server.copy(
                         latencyMs = r.latencyMs,
-                        ewmaMs = r.ewmaMs,
-                        failStreak = if (r.ok) 0 else (server.failStreak + 1).coerceAtMost(9),
+                        ewmaMs = if (attempt.snapshot.settings.pingType == PingType.TCP) server.ewmaMs else r.ewmaMs,
                         lastPingAt = System.currentTimeMillis()
                     )
                 },
@@ -828,14 +1088,6 @@ class VoltaController(
                 probes = decision.probes.ifEmpty { it.probes },
                 runningScope = null
             )
-        }
-    }
-
-    private fun markFailed(id: Long) {
-        store.update { d ->
-            d.copy(servers = d.servers.map {
-                if (it.id == id) it.copy(failStreak = (it.failStreak + 1).coerceAtMost(9), latencyMs = -1) else it
-            })
         }
     }
 
@@ -857,20 +1109,13 @@ class VoltaController(
         metricsPort = p.metrics
     )
 
-    /** Whether the last tunnel raised passed its traffic check (it may stay up without). */
-    @Volatile
-    private var lastRaiseChecked = false
-
-    /**
-     * Raises the tunnel on [server]. Null when it is up; otherwise why not. With [strict]
-     * a server that doesn't pass the traffic check counts as failed (the next one is
-     * tried); without it, the tunnel stays up and the user is told.
-     */
-    private suspend fun raise(server: ServerEntity, strict: Boolean): String? {
+    /** A single candidate has the same exit proof requirement as a reserve. */
+    private suspend fun raise(server: ServerEntity, attempt: Attempt): String? {
         val s = I18n.s
         val adapted = WindowsCompat.adapt(server)
         ConfigBuilder.dialProblem(adapted)?.let { return it }
         prepareHelper(adapted)?.let { return it }
+        attempt.check(server)
         val pinned = runCatching { CertPins.apply(adapted) }.getOrDefault(adapted)
         val routing = routingFor(adapted)
         val ports = try {
@@ -878,8 +1123,11 @@ class VoltaController(
                 preferredSocks = settings.socksPort,
                 preferredHttp = settings.httpPort,
                 buildConfig = { p -> configFor(pinned, routing, p) },
-                onExit = { code -> onCoreDied(code) }
+                onExit = { code -> onCoreDied(code) },
+                ensureCurrent = { attempt.check(server) }
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Tunnel.StartException) {
             stopHelpers()
             return s.errCoreStart(e.message.orEmpty())
@@ -887,14 +1135,13 @@ class VoltaController(
             stopHelpers()
             return e.userMessage(s.errUnsupported)
         }
-        lastRaiseChecked = tunnel.check()
-        if (!lastRaiseChecked) {
-            if (strict) {
-                tunnel.stop(restoreProxy = false)
-                stopHelpers()
-                return s.errServerSilent
-            }
-            message(s.msgServerSilent)
+        attempt.check(server)
+        val checked = attempt.verify()
+        attempt.check(server)
+        if (!checked || ports !== tunnel.ports) {
+            tunnel.stop(restoreProxy = false)
+            stopHelpers()
+            return s.msgServerSilent
         }
         if (settings.systemProxy) {
             if (!tunnel.applySystemProxy(settings.bypassSites)) message(s.msgProxyFailed)
@@ -903,23 +1150,22 @@ class VoltaController(
         return null
     }
 
-    private fun onConnected(server: ServerEntity, auto: Boolean) {
-        val now = System.currentTimeMillis()
-        lastGoodId = if (lastRaiseChecked) server.id else null
+    private fun confirm(server: ServerEntity, attempt: Attempt, rollback: Boolean = false) {
+        attempt.check(server, rollback)
         store.update { d ->
-            val group = when (server.role) {
-                ServerRole.NORMAL -> BalancerScope.NORMAL.name
-                ServerRole.BYPASS_WHITELIST -> BalancerScope.BYPASS.name
-                ServerRole.AUTO -> null
-            }
-            d.copy(
-                servers = d.servers.map {
-                    val sel = it.id == server.id
-                    if (sel) it.copy(isSelected = true, failStreak = 0) else it.copy(isSelected = false)
-                },
-                remembered = if (auto && group != null) d.remembered + (group to server.id) else d.remembered
-            )
+            if (!wanted || !attempt.current(d) || !tunnel.isRunning || tunnel.ports !== runtime.value.ports)
+                throw CancellationException("Exit changed")
+            val checked = attempt.checkedPorts != null && attempt.checkedPorts === tunnel.ports
+            d.confirmedExit(server, checked, rollback) ?: throw CancellationException("Node or exit changed")
         }
+        verified = server
+        verifiedPorts = tunnel.ports
+    }
+
+    @Synchronized
+    private fun onConnected(server: ServerEntity, attempt: Attempt) {
+        confirm(server, attempt)
+        val now = System.currentTimeMillis()
         runtime.update {
             it.copy(
                 vpnState = VpnConnectionState.CONNECTED,
@@ -935,14 +1181,10 @@ class VoltaController(
         }
         startTrafficPolling()
         startGuard()
-        scope.launch(Dispatchers.IO) { refreshIp() }
+        refreshIp()
     }
 
     // ================================================================ switching a live tunnel
-
-    /** The node that last proved it carries traffic in this run of the tunnel; where a failed pick by hand goes back to. */
-    @Volatile
-    private var lastGoodId: Long? = null
 
     /** Manual picks on a live tunnel, settled: the last click wins (see [selectServer]). */
     private val switcher = LastWins<Long>(scope, SWITCH_SETTLE_MS) { id -> switchByHand(id) }
@@ -957,7 +1199,7 @@ class VoltaController(
             }
             // Clicked back to where the tunnel is (or an earlier move was cut short there):
             // nothing to move, the guard watches it again.
-            if (rt.connectedServerId == id) {
+            if (rt.connectedServerId == id && verifiedPorts === tunnel.ports && tunnel.isRunning) {
                 runtime.update { it.copy(switching = null) }
                 startGuard()
                 return@withLock
@@ -972,11 +1214,16 @@ class VoltaController(
             // back to the node in use.
             val problem = ConfigBuilder.dialProblem(WindowsCompat.adapt(target))
             if (problem != null) {
-                val live = store.value.servers.firstOrNull { it.id == rt.connectedServerId }
-                if (live != null) {
+                val live = verified?.let { store.value.target(it, rollback = true) }
+                if (live != null && verifiedPorts === tunnel.ports && tunnel.isRunning) {
                     store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == live.id) }) }
+                } else {
+                    disconnect()
+                    message(problem)
+                    return@withLock
                 }
                 runtime.update { it.copy(switching = null) }
+                startGuard()
                 message(
                     Res.string(
                         R.string.home_switch_kept,
@@ -986,7 +1233,7 @@ class VoltaController(
                 )
                 return@withLock
             }
-            hotSwap(target, SwitchOrigin.MANUAL)
+            hotSwap(target, SwitchOrigin.MANUAL, Attempt(coroutineContext[Job]))
         }
     }
 
@@ -997,27 +1244,32 @@ class VoltaController(
      * switch over. A node that doesn't come up or doesn't carry traffic: a pick by hand
      * goes back to the node that worked before (and says so); anything else moves on.
      */
-    private suspend fun hotSwap(target: ServerEntity, origin: SwitchOrigin) {
+    private suspend fun hotSwap(target: ServerEntity, origin: SwitchOrigin, attempt: Attempt) {
+        val rollback = origin == SwitchOrigin.FALLBACK
+        attempt.check(target, rollback)
         val s = I18n.s
         guardJob?.cancel()
-        runtime.update { it.copy(switching = SwitchTarget(target.id, target.remark)) }
+        revokeGemini()
+        runtime.update { it.copy(switching = SwitchTarget(target.id, target.remark), ipInfo = null) }
         val problem = try {
-            withContext(Dispatchers.IO) { swapCore(target) }
+            withContext(Dispatchers.IO) { swapCore(target, attempt, rollback) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             e.userMessage(s.errUnsupported)
         }
-        val verdict: Boolean? = if (problem == null) switchCheck() else false
-        if (verdict != false) {
-            onSwitched(target, origin, checked = verdict == true)
+        attempt.check(target, rollback)
+        val verdict = problem == null && switchCheck(attempt)
+        attempt.check(target, rollback)
+        if (verdict) {
+            onSwitched(target, origin, attempt)
             return
         }
-        switchFailed(target, origin, problem ?: s.errServerSilent)
+        switchFailed(target, origin, problem ?: s.msgServerSilent, attempt)
     }
 
     /** The new core under the running tunnel; null when it is up, otherwise why not. */
-    private suspend fun swapCore(target: ServerEntity): String? {
+    private suspend fun swapCore(target: ServerEntity, attempt: Attempt, rollback: Boolean): String? {
         val s = I18n.s
         val adapted = WindowsCompat.adapt(target)
         ConfigBuilder.dialProblem(adapted)?.let { return it }
@@ -1029,7 +1281,8 @@ class VoltaController(
             buildConfig = { p -> configFor(pinned, routing, p) },
             onExit = { code -> onCoreDied(code) },
             fallbackSocks = settings.socksPort,
-            fallbackHttp = settings.httpPort
+            fallbackHttp = settings.httpPort,
+            ensureCurrent = { attempt.check(target, rollback) }
         )
         val ports = try {
             start()
@@ -1043,8 +1296,9 @@ class VoltaController(
                 return s.errCoreStart(e2.message.orEmpty())
             }
         }
-        // The tunnel runs on this node now, checked or not: the screen names it.
-        runtime.update { it.copy(connectedServerId = target.id, ports = ports) }
+        // Keep the switching marker until the new exit is verified.
+        attempt.check(target, rollback)
+        runtime.update { it.copy(connectedServerId = null, ports = ports) }
         if (settings.systemProxy && (ports.http != oldHttp || !tunnel.systemProxy.isApplied())) {
             if (!tunnel.applySystemProxy(settings.bypassSites)) message(s.msgProxyFailed)
         }
@@ -1055,36 +1309,20 @@ class VoltaController(
     /**
      * Right after a swap: does a page load through the new node? Short tries, both probe
      * hosts at once, so a working node is confirmed in about a second and a dead one is
-     * given up within a few tries instead of the half-minute of the guard. No network
-     * at all says nothing about the node: null, the switch stands.
+     * given up within a few tries. A path change cancels the verdict.
      */
-    private suspend fun switchCheck(): Boolean? {
+    private suspend fun switchCheck(owner: Attempt): Boolean {
         delay(SWITCH_FIRST_PROBE_MS)
         repeat(SWITCH_ATTEMPTS) { attempt ->
-            if (InternetCheck.status().blocksConnect) return null
-            if (tunnel.checkQuick()) return true
+            if (owner.verify()) return true
             if (attempt < SWITCH_ATTEMPTS - 1) delay(SWITCH_RETRY_PAUSE_MS)
         }
         return false
     }
 
-    private fun onSwitched(target: ServerEntity, origin: SwitchOrigin, checked: Boolean) {
-        if (checked) lastGoodId = target.id
-        val auto = origin == SwitchOrigin.AUTO && settings.connectMode != ConnectMode.MANUAL
-        store.update { d ->
-            val group = when (target.role) {
-                ServerRole.NORMAL -> BalancerScope.NORMAL.name
-                ServerRole.BYPASS_WHITELIST -> BalancerScope.BYPASS.name
-                ServerRole.AUTO -> null
-            }
-            d.copy(
-                servers = d.servers.map {
-                    if (it.id == target.id) it.copy(isSelected = true, failStreak = if (checked) 0 else it.failStreak)
-                    else it.copy(isSelected = false)
-                },
-                remembered = if (auto && checked && group != null) d.remembered + (group to target.id) else d.remembered
-            )
-        }
+    @Synchronized
+    private fun onSwitched(target: ServerEntity, origin: SwitchOrigin, attempt: Attempt) {
+        confirm(target, attempt, origin == SwitchOrigin.FALLBACK)
         runtime.update {
             it.copy(
                 vpnState = VpnConnectionState.CONNECTED,
@@ -1096,17 +1334,15 @@ class VoltaController(
             )
         }
         startGuard()
-        scope.launch(Dispatchers.IO) { refreshIp() }
+        refreshIp()
     }
 
     /** Holding the connect lock: the node the tunnel was just moved to didn't come up or doesn't answer. */
-    private suspend fun switchFailed(target: ServerEntity, origin: SwitchOrigin, reason: String) {
-        markFailed(target.id)
-        val back = lastGoodId?.let { id -> store.value.servers.firstOrNull { it.id == id } }
+    private suspend fun switchFailed(target: ServerEntity, origin: SwitchOrigin, reason: String, attempt: Attempt) {
+        val back = verified?.let { store.value.target(it, rollback = true) }
         when (TunnelRequests.fallbackFor(origin, target.id, back?.id)) {
             Fallback.BACK -> {
                 val home = back ?: return failForward(target, reason)
-                store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == home.id) }) }
                 val text = Res.string(
                     R.string.home_switch_back,
                     Countries.withoutLeadingFlag(target.remark),
@@ -1114,7 +1350,7 @@ class VoltaController(
                 )
                 message(text)
                 _notices.tryEmit(text)
-                hotSwap(home, SwitchOrigin.FALLBACK)
+                hotSwap(home, SwitchOrigin.FALLBACK, attempt)
             }
 
             Fallback.NEXT -> failForward(target, reason)
@@ -1133,7 +1369,6 @@ class VoltaController(
             return
         }
         withContext(Dispatchers.IO) { stopTunnel() }
-        lastGoodId = null
         runtime.update {
             it.copy(
                 vpnState = VpnConnectionState.ERROR,
@@ -1148,17 +1383,20 @@ class VoltaController(
     }
 
     private fun onCoreDied(code: Int) {
-        if (runtime.value.vpnState != VpnConnectionState.CONNECTED) return
+        if (!wanted || runtime.value.vpnState != VpnConnectionState.CONNECTED || runtime.value.switching != null) return
+        val epoch = generation
+        verified = null
         trafficJob?.cancel()
         guardJob?.cancel()
         refineJob?.cancel()
         stopHelpers()
         flushTraffic()
-        lastGoodId = null
+        verifiedPorts = null
         runtime.update {
             it.copy(
                 vpnState = VpnConnectionState.ERROR,
                 error = I18n.s.errCoreStopped + if (code != 0) " ($code)" else "",
+                connectedServerId = null, ipInfo = null,
                 ports = null,
                 proxyActive = false,
                 switching = null
@@ -1167,7 +1405,9 @@ class VoltaController(
         if (settings.autoFailover) {
             scope.launch {
                 delay(1_500)
-                if (runtime.value.vpnState == VpnConnectionState.ERROR) connect()
+                synchronized(this@VoltaController) {
+                    if (wanted && generation == epoch && settings.autoFailover && runtime.value.vpnState == VpnConnectionState.ERROR) connect()
+                }
             }
         }
     }
@@ -1184,10 +1424,12 @@ class VoltaController(
             var lastAt = System.nanoTime()
             var sessionUp = 0L
             var sessionDown = 0L
+            var unanswered = 0
             while (isActive) {
                 delay(2_000)
                 val ports = tunnel.ports ?: continue
                 val now = TrafficMeter.read(ports.metrics) ?: continue
+                if (!isActive || ports !== tunnel.ports) continue
                 val t = System.nanoTime()
                 val seconds = ((t - lastAt) / 1e9).coerceAtLeast(0.5)
                 val prev = last?.takeIf { now.uplink >= it.uplink && now.downlink >= it.downlink }
@@ -1195,6 +1437,9 @@ class VoltaController(
                 val dDown = (now.downlink - (prev?.downlink ?: 0)).coerceAtLeast(0)
                 val up = if (last == null) 0 else (dUp / seconds).toLong()
                 val down = if (last == null) 0 else (dDown / seconds).toLong()
+                unanswered = if (prev != null && dUp in 256L..65_536L && dDown == 0L) unanswered + 1 else 0
+                if (unanswered == 2 && runtime.value.switching == null && runtime.value.vpnState == VpnConnectionState.CONNECTED)
+                    guardWake.trySend(Unit)
                 // A fresh core's first reading counts whole.
                 countTraffic(dUp, dDown)
                 sessionUp += dUp
@@ -1211,18 +1456,25 @@ class VoltaController(
         }
     }
 
-    /**
-     * Every 30 s while connected: does the tunnel still carry traffic? Two misses move it
-     * in an auto mode, as a switch: the tunnel stays up while the next node is found.
-     */
+    private val guardWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** Two separate failed rounds; idle traffic and a failed IP lookup are never evidence. */
     private fun startGuard() {
         guardJob?.cancel()
         guardJob = scope.launch(Dispatchers.IO) {
             var misses = 0
             while (isActive) {
-                delay(30_000)
+                if (misses > 0) delay(1_000) else kotlinx.coroutines.withTimeoutOrNull(30_000L) { guardWake.receive() }
                 if (runtime.value.vpnState != VpnConnectionState.CONNECTED || runtime.value.switching != null) continue
-                if (tunnel.check(10_000)) {
+                val owner = Attempt(coroutineContext[Job])
+                val ports = tunnel.ports ?: continue
+                if (!owner.current() || !wanted) continue
+                val ok = tunnel.checkQuick()
+                if (!owner.current() || !wanted || ports !== tunnel.ports || runtime.value.switching != null) {
+                    misses = 0
+                    continue
+                }
+                if (ok) {
                     misses = 0
                     continue
                 }
@@ -1231,31 +1483,45 @@ class VoltaController(
                 misses = 0
                 val failed = runtime.value.connectedServerId
                 if (settings.autoFailover && settings.connectMode != ConnectMode.MANUAL && connectJob?.isActive != true) {
-                    failed?.let(::markFailed)
+                    refineJob?.cancel()
                     val mode = settings.connectMode
                     connectJob = scope.launch {
                         connectLock.withLock {
-                            if (!ui.value.isConnected) return@withLock
-                            val next = runCatching { pickForMode(mode, exclude = failed) }
+                            if (!owner.current() || !wanted || !settings.autoFailover || ports !== tunnel.ports || !ui.value.isConnected) return@withLock
+                            val attempt = Attempt(coroutineContext[Job])
+                            val next = runCatching { pickForMode(mode, exclude = failed, attempt = attempt) }
                                 .onFailure { if (it is CancellationException) throw it }
                                 .getOrNull()?.firstOrNull()
+                            attempt.check()
                             runtime.update { it.copy(phase = ConnectPhase.IDLE) }
+                            if (!settings.autoFailover) return@withLock
                             if (next == null || next.id == failed) {
-                                message(I18n.s.msgServerSilent)
+                                failForwardUnconfirmed(attempt)
                                 return@withLock
                             }
-                            hotSwap(store.value.servers.firstOrNull { it.id == next.id } ?: next, SwitchOrigin.AUTO)
+                            hotSwap(next, SwitchOrigin.AUTO, attempt)
                         }
                         val now = ui.value.selectedServer
                         if (now != null && now.id != failed && ui.value.isConnected) {
                             message(I18n.s.msgSwitched(now.remark))
                         }
                     }
-                } else {
-                    message(I18n.s.msgServerSilent)
+                } else if (connectJob?.isActive != true) {
+                    connectLock.withLock {
+                        if (ports === tunnel.ports && owner.current() && wanted) failForwardUnconfirmed(owner)
+                    }
                 }
             }
         }
+    }
+
+    private fun failForwardUnconfirmed(attempt: Attempt) {
+        attempt.check()
+        stopTunnel()
+        if (!wanted || generation != attempt.epoch) return
+        runtime.update { it.copy(vpnState = VpnConnectionState.ERROR, error = I18n.s.msgServerSilent,
+            connectedServerId = null, ports = null, proxyActive = false, ipInfo = null, switching = null, phase = ConnectPhase.IDLE) }
+        message(I18n.s.msgServerSilent)
     }
 
     private data class RoutingChoice(
@@ -1285,19 +1551,38 @@ class VoltaController(
     // ================================================================ network and address
 
     fun recheckNetwork() {
-        scope.launch(Dispatchers.IO) { runCatching { probeNetworkInternal() } }
+        if (wanted && tunnel.isRunning) {
+            if (connectJob?.isActive != true) onPathChanged(InternetCheck.status())
+            return
+        }
+        scope.launch(Dispatchers.IO) { probeNetworkInternal() }
     }
 
     private suspend fun probeNetworkInternal() {
+        val attempt = Attempt(coroutineContext[Job])
+        if (!attempt.current() || tunnel.isRunning) return
         val outcome = NetworkProbe().run()
+        if (!attempt.current()) return
         store.update { it.copy(networkRegime = outcome.regime) }
         runtime.update { it.copy(probes = outcome.probes) }
     }
 
-    private suspend fun refreshIp() {
-        val ports = if (ui.value.isConnected) tunnel.ports else null
-        val info = runCatching { IpChecker.fetch(ports?.exitCheck) }.getOrNull() ?: return
-        if (info.ip.isNotBlank() || runtime.value.ipInfo == null) runtime.update { it.copy(ipInfo = info) }
+    private fun refreshIp() {
+        ipJob?.cancel()
+        val ports = tunnel.ports ?: return
+        val epoch = generation
+        ipJob = scope.launch(Dispatchers.IO) {
+            val attempt = Attempt(coroutineContext[Job])
+            if (epoch != generation || !attempt.current() || ports !== tunnel.ports) return@launch
+            val info = try {
+                IpChecker.fetch(ports.exitCheck)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (wanted && attempt.current() && ports === tunnel.ports) runtime.update { it.withExitIp(ports, info) }
+        }
     }
 
     // ================================================================ servers
@@ -1307,7 +1592,7 @@ class VoltaController(
     /** "Check all" as it goes; each row reads its own entry (see [SweepBoard]). */
     val sweep: StateFlow<SweepBoard> = _sweep.asStateFlow()
 
-    private var sweepJob: Job? = null
+    @Volatile private var sweepJob: Job? = null
 
     /**
      * Checks every server of [pool], a handful at a time. Results land in [sweep] as they
@@ -1319,6 +1604,8 @@ class VoltaController(
     fun pingAll(pool: ServerPool = ServerPool.ALL) {
         if (sweepJob?.isActive == true) return
         sweepJob = scope.launch(Dispatchers.IO) {
+            val attempt = Attempt(coroutineContext[Job])
+            if (!attempt.current()) return@launch
             val list = store.value.servers.filter { pool.matches(it.role) }.map(WindowsCompat::adapt)
             if (list.isEmpty()) return@launch
             val landed = java.util.concurrent.ConcurrentHashMap<Long, PingResult>()
@@ -1330,18 +1617,19 @@ class VoltaController(
                     maxParallel = PingEngine.SWEEP_PARALLEL,
                     realDelayTimeoutMs = PingEngine.SWEEP_TIMEOUT_MS
                 ) { id, r ->
+                    if (sweepJob !== attempt.job || attempt.epoch != generation || attempt.job?.isActive != true) return@pingServers
                     landed[id] = r
                     _sweep.update { it.record(id, r) }
                 }
-                message(I18n.s.msgPingDone(landed.count { it.value.success }, list.size))
+                if (attempt.current()) message(I18n.s.msgPingDone(landed.count { it.value.success }, list.size))
             } catch (e: CancellationException) {
                 val board = _sweep.value
                 if (board.total > 0) message(Res.string(R.string.servers_check_stopped, board.done, board.total))
                 throw e
             } finally {
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    persistHealthAll(landed)
-                    _sweep.update { it.finish() }
+                    if (attempt.current()) persistHealthAll(landed)
+                    if (sweepJob === attempt.job || sweepJob == null) _sweep.update { it.finish() }
                 }
             }
         }
@@ -1359,10 +1647,13 @@ class VoltaController(
      */
     fun pingServer(id: Long) {
         scope.launch(Dispatchers.IO) {
+            val attempt = Attempt(coroutineContext[Job])
+            if (!attempt.current()) return@launch
             val server = store.value.servers.firstOrNull { it.id == id }?.let(WindowsCompat::adapt) ?: return@launch
             runtime.update { it.copy(serverCheck = ServerCheck(id, running = true)) }
             val done = try {
                 val r = engine().pingServer(server, settings.pingType)
+                if (!attempt.current()) return@launch
                 persistHealth(id, r)
                 val text = when {
                     r.success && r.estimate -> {
@@ -1397,37 +1688,47 @@ class VoltaController(
 
     /** One of the three "best server in the group" pads. */
     fun runBalancer(scope: BalancerScope) {
+        val epoch = generation
         this@VoltaController.scope.launch {
-            if (runtime.value.runningScope != null) return@launch
+            if (generation != epoch || runtime.value.runningScope != null || runtime.value.switching != null || connectJob?.isActive == true) return@launch
             runtime.update { it.copy(runningScope = scope) }
             try {
-                val all = autoPool(store.value.servers, scope).map(WindowsCompat::adapt)
+                val attempt = Attempt(coroutineContext[Job])
+                if (!attempt.current()) return@launch
+                val mode = when (scope) {
+                    BalancerScope.ALL -> ConnectMode.AUTO_HOME_LTE
+                    BalancerScope.NORMAL -> ConnectMode.AUTO_HOME
+                    BalancerScope.BYPASS -> ConnectMode.AUTO_LTE
+                }
+                val all = store.value.pool(mode).map(WindowsCompat::adapt)
                 val decision = AutoBalancer(engine(), NetworkProbe()).choose(
                     servers = all,
                     scope = scope,
                     current = all.firstOrNull { it.isSelected },
-                    pingType = settings.pingType
+                    pingType = settings.pingType,
+                    knownNetwork = if (tunnel.isRunning) NetworkProbe.UNKNOWN else null
                 )
-                applyDecision(decision)
-                val pick = decision.selected
+                if (!attempt.current() || generation != epoch || connectJob?.isActive == true) return@launch
+                applyDecision(decision, attempt)
+                val pick = decision.selected?.takeIf { !decision.retryLater && ServerClassifier.isAutoCandidate(it) }
                 if (pick == null) {
                     message(if (decision.retryLater) I18n.s.errNothingAnswered else I18n.s.errGroupEmpty)
                 } else {
-                    val mode = when (scope) {
-                        BalancerScope.ALL -> ConnectMode.AUTO_HOME_LTE
-                        BalancerScope.NORMAL -> ConnectMode.AUTO_HOME
-                        BalancerScope.BYPASS -> ConnectMode.AUTO_LTE
+                    store.update { d ->
+                        if (!attempt.current(d) || d.pool(mode).none { it.id == pick.id }) throw CancellationException("Selection changed")
+                        d.copy(settings = d.settings.copy(connectMode = mode), servers = d.servers.map { it.copy(isSelected = it.id == pick.id) })
                     }
-                    updateSettings { it.copy(connectMode = mode) }
-                    store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == pick.id) }) }
                     message(I18n.s.msgPicked(pick.remark))
-                    if (ui.value.isConnected && runtime.value.connectedServerId != pick.id && connectJob?.isActive != true) {
+                    if (wanted && ui.value.isConnected && runtime.value.connectedServerId != pick.id && connectJob?.isActive != true) {
                         refineJob?.cancel()
                         switcher.cancel()
                         val target = store.value.servers.firstOrNull { it.id == pick.id }
                         if (target != null) {
                             connectJob = this@VoltaController.scope.launch {
-                                connectLock.withLock { if (ui.value.isConnected) hotSwap(target, SwitchOrigin.AUTO) }
+                                connectLock.withLock {
+                                    if (wanted && generation == attempt.epoch && settings.connectMode == mode && ui.value.isConnected)
+                                        hotSwap(target, SwitchOrigin.AUTO, Attempt(coroutineContext[Job]))
+                                }
                             }
                         }
                     }
@@ -1450,10 +1751,10 @@ class VoltaController(
 
     private fun healthOf(s: ServerEntity, result: PingResult): ServerEntity {
         val ok = result.success && result.latencyMs >= 0
+        if (!ok) return s
         return s.copy(
-            latencyMs = if (ok) result.latencyMs else -1,
-            ewmaMs = if (ok && !result.estimate) AutoBalancer.blendEwma(s.ewmaMs, result.latencyMs) else s.ewmaMs,
-            failStreak = if (ok) 0 else (s.failStreak + 1).coerceAtMost(9),
+            latencyMs = result.latencyMs,
+            ewmaMs = if (!result.estimate && result.type != PingType.TCP) AutoBalancer.blendEwma(s.ewmaMs, result.latencyMs) else s.ewmaMs,
             lastPingAt = result.timestamp.takeIf { it > 0 } ?: System.currentTimeMillis()
         )
     }
@@ -1466,6 +1767,7 @@ class VoltaController(
         store.update { d ->
             d.copy(servers = d.servers.map { if (it.id == id) it.copy(role = role, roleManual = true) else it })
         }
+        reconcileTunnel()
     }
 
     fun deleteServer(id: Long) {
@@ -1477,23 +1779,23 @@ class VoltaController(
 
     /** Who takes over when the selected server disappears: one of the same kind, the best first. */
     private fun selectReplacement(gone: ServerEntity?) {
-        val dialable = store.value.servers.filter { ConfigBuilder.canDial(WindowsCompat.adapt(it)) }
-        val regular = dialable.filter { it.role != ServerRole.AUTO }
-        val sameKind = regular.filter { gone != null && it.role == gone.role }
-        val next = sameKind.ifEmpty { regular }.ifEmpty { dialable }.minByOrNull { it.score } ?: return
-        store.update { d -> d.copy(servers = d.servers.map { it.copy(isSelected = it.id == next.id) }) }
+        store.update { d ->
+            if (d.servers.any { it.isSelected }) d else d.copy(servers = selectBest(d, gone?.role))
+        }
     }
 
     /** The server under the tunnel was removed: move to the selected one, or stop. */
     private fun reconcileTunnel() {
-        if (!ui.value.isConnected) return
-        val live = runtime.value.connectedServerId ?: return
-        if (store.value.servers.any { it.id == live }) return
-        val next = store.value.servers.firstOrNull { it.isSelected }
-        if (next == null) disconnect() else {
-            connectJob?.cancel()
-            connectJob = scope.launch { runConnect(fixed = next.id) }
-        }
+        if (!wanted || closed) return
+        val d = store.value
+        val manual = d.settings.connectMode == ConnectMode.MANUAL
+        val live = verified
+        if (live != null && d.target(live) != null && runtime.value.switching == null &&
+            runtime.value.vpnState == VpnConnectionState.CONNECTED && connectJob?.isActive != true) return
+        if (manual && d.servers.none { it.isSelected } || !manual && d.pool(d.settings.connectMode).isEmpty()) {
+            disconnect()
+            message(if (manual) I18n.s.errChooseServer else I18n.s.errGroupEmpty)
+        } else onPathChanged(InternetCheck.status())
     }
 
     // ================================================================ subscriptions
@@ -1588,16 +1890,16 @@ class VoltaController(
             val added = parsed.mapIndexed { i, srv -> srv.copy(id = ids[i], subscriptionId = null, sortOrder = d.servers.size + i) }
             val anySelected = d.servers.any { it.isSelected }
             val servers = d.servers + added
-            d.copy(servers = if (anySelected) servers else selectBest(servers))
+            d.copy(servers = if (anySelected) servers else selectBest(d.copy(servers = servers)))
         }
         return parsed.size
     }
 
-    private fun selectBest(servers: List<ServerEntity>): List<ServerEntity> {
-        val dialable = servers.filter { ConfigBuilder.canDial(WindowsCompat.adapt(it)) }
-        val pick = (dialable.filter { it.role != ServerRole.AUTO }.ifEmpty { dialable }.ifEmpty { servers })
-            .minByOrNull { it.score } ?: return servers
-        return servers.map { it.copy(isSelected = it.id == pick.id) }
+    private fun selectBest(data: StoreData, preferred: ServerRole? = null): List<ServerEntity> {
+        if (data.settings.connectMode == ConnectMode.MANUAL) return data.servers
+        val eligible = data.pool(data.settings.connectMode).filter { ConfigBuilder.canDial(WindowsCompat.adapt(it)) }
+        val pick = eligible.filter { it.role == preferred }.ifEmpty { eligible }.minByOrNull { it.score }
+        return data.servers.map { it.copy(isSelected = it.id == pick?.id) }
     }
 
     fun addSubscription(name: String, url: String, onComplete: (Boolean) -> Unit = {}) =
@@ -1686,25 +1988,39 @@ class VoltaController(
         for (sub in subs) {
             val r = runCatching { refreshSubscriptionInternal(sub.id) }
             if (r.isSuccess) ok++
-            else if (!quiet) r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            else r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         }
         if (!quiet || ok < subs.size) message(I18n.s.msgRefreshedAll(ok, subs.size))
     }
 
-    private suspend fun refreshSubscriptionInternal(id: Long) = withContext(Dispatchers.IO) {
+    private suspend fun refreshSubscriptionInternal(
+        id: Long, epoch: Long = generation, initial: RuntimeState = runtime.value
+    ) = withContext(Dispatchers.IO) {
+        val ports = initial.ports
+        val path = InternetCheck.path()
+        val job = coroutineContext[Job]
+        val token = Any()
+        geoRequests[id] = token
         val s = I18n.s
         val sub = store.value.subscriptions.firstOrNull { it.id == id } ?: return@withContext
-        val hwid = if (settings.sendHwid) hwid() else null
+        val direct = initial.vpnState == VpnConnectionState.DISCONNECTED
+        val proxy = SubscriptionFetcher.proxyFor(direct, ports?.exitCheck)
+        fun current(): Boolean {
+            if (proxy == null || closed || job?.isActive != true || geoRequests[id] !== token ||
+                path.status.blocksConnect || path != InternetCheck.path() || sub !in store.value.subscriptions) return false
+            val now = runtime.value
+            val ready = if (direct) directReady(now) else verifiedExit(now) && now.ports === ports &&
+                initial.connectedServerId == now.connectedServerId && initial.connectedSince == now.connectedSince
+            return ready && generation == epoch && initial.vpnState == now.vpnState &&
+                runtime.value.vpnState == initial.vpnState && runtime.value.ports === ports
+        }
+        val remote = !SubscriptionFetcher.isInlineContent(SubscriptionFetcher.normalizeUrl(sub.url))
+        if (remote && !current()) throw SubscriptionFetcher.FetchException(s.errNoNet)
+        val hwid = if (remote && sub.hwidEnabled && settings.sendHwid) hwid() else null
         val fetched = try {
-            try {
-                SubscriptionFetcher.fetch(sub.url, sub.userAgent, AppPaths.appVersion, hwid)
-            } catch (direct: Exception) {
-                // Blocked directly? Once more through the tunnel, when there is one.
-                val port = tunnel.ports?.http
-                if (port == null || !ui.value.isConnected) throw direct
-                runCatching { SubscriptionFetcher.fetch(sub.url, sub.userAgent, AppPaths.appVersion, hwid, port) }
-                    .getOrElse { throw direct }
-            }
+            SubscriptionFetcher.fetch(sub.url, sub.userAgent, AppPaths.appVersion, hwid, ports?.exitCheck, ::current)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (sub.urlHidden) throw IllegalStateException(SubscriptionFetcher.conceal(e.message, sub.url))
             throw e
@@ -1743,9 +2059,11 @@ class VoltaController(
             else -> parsed.routingJson
         }
 
+        if (remote && !current()) throw CancellationException("Subscription route changed")
+        if (geoRequests[id] !== token || sub !in store.value.subscriptions) return@withContext
         var boundProfileId = sub.routingProfileId
         if (routing != null && routing.rules.isNotEmpty()) {
-            val profileId = applySubscriptionRouting(id, displayName, routing)
+            val profileId = applySubscriptionRouting(sub, displayName, routing, token, ports, remote, ::current) ?: return@withContext
             if (boundProfileId == 0L) boundProfileId = profileId
         } else if (providerRoutingJson.isBlank()) {
             store.value.routingProfiles.firstOrNull { it.sourceSubscriptionId == id }?.let { stale ->
@@ -1755,11 +2073,16 @@ class VoltaController(
             geoData.delete(id)
         }
 
+        if (remote && !current()) throw CancellationException("Subscription route changed")
         store.update { d ->
+            if (geoRequests[id] !== token || d.subscriptions.none { it == sub } || remote && epoch != generation) return@update d
             val others = d.servers.filter { it.subscriptionId != id }
-            var servers = others + withIds
-            if (servers.none { it.isSelected }) servers = selectBest(servers)
-            d.copy(
+            val selected = d.servers.firstOrNull { it.isSelected }
+            val servers = others + withIds.map { incoming ->
+                incoming.copy(isSelected = incoming.id == selected?.id &&
+                    (d.settings.connectMode == ConnectMode.MANUAL || ServerClassifier.isAutoCandidate(incoming)))
+            }
+            val refreshed = d.copy(
                 servers = servers,
                 subscriptions = d.subscriptions.map {
                     if (it.id != id) it else it.copy(
@@ -1778,16 +2101,27 @@ class VoltaController(
                     )
                 }
             )
+            if (servers.none { it.isSelected }) refreshed.copy(servers = selectBest(refreshed)) else refreshed
         }
         reconcileTunnel()
     }
 
-    private fun applySubscriptionRouting(
-        subscriptionId: Long,
+    private suspend fun applySubscriptionRouting(
+        subscription: SubscriptionEntity,
         displayName: String,
-        routing: HappRoutingParser.ParsedRouting
-    ): Long {
+        routing: HappRoutingParser.ParsedRouting,
+        token: Any,
+        ports: LocalPorts?,
+        remote: Boolean,
+        subscriptionCurrent: () -> Boolean
+    ): Long? {
+        val subscriptionId = subscription.id
         val existing = store.value.routingProfiles.firstOrNull { it.sourceSubscriptionId == subscriptionId }
+        val job = coroutineContext[Job]
+        fun current(d: StoreData): Boolean = !closed && job?.isActive == true && geoRequests[subscriptionId] === token &&
+            subscription in d.subscriptions && d.routingProfiles.firstOrNull { it.sourceSubscriptionId == subscriptionId } == existing
+        fun routeCurrent() = current(store.value) && subscriptionCurrent()
+        if (!current(store.value)) return null
         val userRules = existing?.let { RoutingEngine.parseRules(it.rulesJson) }?.filter { it.source == "user" }.orEmpty()
         val mergedRules = (userRules + routing.rules).mapIndexed { i, r -> r.copy(sortOrder = i) }
         val id = existing?.id ?: store.newIds(1).first()
@@ -1816,17 +2150,30 @@ class VoltaController(
                 entity.copy(geoUpdatedAt = 0)
             }
 
-            geoData.isStale(subscriptionId, entity, existing) &&
-                (geoData.download(subscriptionId, entity) ||
-                    (ui.value.isConnected && geoData.download(subscriptionId, entity, tunnel.ports?.http))) ->
+            geoData.isStale(subscriptionId, entity, existing) && routeCurrent() &&
+                geoData.install(subscriptionId, entity, ::routeCurrent) { url, target ->
+                    SubscriptionFetcher.downloadGeo(url, target, ports?.exitCheck, ::routeCurrent)
+                } ->
                 entity.copy(geoUpdatedAt = System.currentTimeMillis())
 
             else -> entity
         }
-        store.update { d ->
-            d.copy(routingProfiles = d.routingProfiles.filter { it.id != id } + withGeo)
+        if (remote && !subscriptionCurrent()) throw CancellationException("Subscription route changed")
+        val saved = store.update { d ->
+            if (current(d)) d.copy(routingProfiles = d.routingProfiles.filter { it.id != id } + withGeo) else d
         }
-        return id
+        return id.takeIf { withGeo in saved.routingProfiles && geoRequests[subscriptionId] === token }
+    }
+
+    suspend fun rollback(subscriptionId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (store.value.routingProfiles.none { it.sourceSubscriptionId == subscriptionId }) return@withContext false
+        geoRequests.remove(subscriptionId)
+        geoData.rollback(subscriptionId).also { restored ->
+            if (restored) {
+                revokeGemini()
+                touchRouting()
+            }
+        }
     }
 
     private fun looksLikeXrayConfigs(body: String): Boolean {
@@ -1864,6 +2211,7 @@ class VoltaController(
     }
 
     fun deleteSubscription(id: Long) {
+        geoRequests.remove(id)
         scope.launch(Dispatchers.IO) {
             val profile = store.value.routingProfiles.firstOrNull { it.sourceSubscriptionId == id }
             store.update { d ->

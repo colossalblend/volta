@@ -9,7 +9,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -18,11 +17,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Notification
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
-import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
 import com.ars3nb.volta.data.model.VpnConnectionState
 import com.ars3nb.volta.desktop.data.DesignTheme
 import com.ars3nb.volta.desktop.i18n.Lang
@@ -37,6 +37,7 @@ import com.ars3nb.volta.desktop.ui.VoltaDesktopApp
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
+import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
@@ -77,9 +78,14 @@ private class UiHooks {
     var quit: (() -> Unit)? = null
 }
 
+// Links can contain subscription credentials. Only the counts belong in the crash journal.
+internal fun launchSummary(args: Array<String>): String =
+    "autostart=${Autostart.ARG in args}, quit=${SingleInstance.QUIT in args}, " +
+        "links=${args.count { it.startsWith("volta://", ignoreCase = true) }}"
+
 private fun start(paths: AppPaths, args: Array<String>) {
     CrashReport.phase = "single instance"
-    StartupLog.line("start ${AppPaths.appVersion} (build ${System.getProperty("volta.versionCode") ?: "0"}), args ${args.toList()}, app ${System.getProperty("jpackage.app-path") ?: "-"}")
+    StartupLog.line("start ${AppPaths.appVersion} (build ${System.getProperty("volta.versionCode") ?: "0"}), ${launchSummary(args)}")
     val quitOnly = SingleInstance.QUIT in args
     if (!SingleInstance.acquire(paths)) {
         if (!handOver(paths, args.toList())) return
@@ -135,13 +141,20 @@ private fun start(paths: AppPaths, args: Array<String>) {
 
     CrashReport.phase = "window"
     if (!autostarted) GraphicsMode.arm(paths)
-    application {
+    val layoutFile = File(paths.dataDir, "window.bounds")
+    val screens = WindowLayout.workAreas()
+    val initial = WindowLayout.restore(WindowLayout.read(layoutFile), screens)
+    var lastBounds: Rectangle? = null
+    application(exitProcessOnExit = false) {
         val state by controller.ui.collectAsState()
         val view = remember { AppViewState() }
         var visible by remember { mutableStateOf(!autostarted) }
         var raised by remember { mutableStateOf(0) }
         val trayState = rememberTrayState()
-        val windowState = rememberWindowState(size = DpSize(1000.dp, 720.dp), position = WindowPosition(Alignment.Center))
+        val windowState = rememberWindowState(
+            size = DpSize(initial.width.dp, initial.height.dp),
+            position = WindowPosition(initial.x.dp, initial.y.dp)
+        )
         val strings = Lang.resolve(state.settings.language).strings
 
         fun show() {
@@ -151,6 +164,14 @@ private fun start(paths: AppPaths, args: Array<String>) {
         }
 
         fun quit() {
+            val position = windowState.position
+            if (windowState.placement == WindowPlacement.Floating && !windowState.isMinimized &&
+                position is WindowPosition.Absolute
+            ) {
+                val size = windowState.size
+                lastBounds = Rectangle(position.x.value.toInt(), position.y.value.toInt(),
+                    size.width.value.toInt(), size.height.value.toInt())
+            }
             controller.shutdown()
             exitApplication()
         }
@@ -187,6 +208,8 @@ private fun start(paths: AppPaths, args: Array<String>) {
 
         val connected = state.vpnState == VpnConnectionState.CONNECTED
         val busy = state.vpnState == VpnConnectionState.CONNECTING || state.phase != ConnectPhase.IDLE
+        val activeServer = if (connected) state.servers.firstOrNull { it.id == state.runtime.connectedServerId } else null
+        val trayTitle = remember(activeServer) { activeServer?.let { ServerNames.display(it).title }.orEmpty() }
         Tray(
             icon = remember(connected, busy) {
                 resourcePainter(
@@ -198,20 +221,13 @@ private fun start(paths: AppPaths, args: Array<String>) {
                 )
             },
             state = trayState,
-            tooltip = if (connected) {
-                strings.trayTooltipOn(
-                    state.servers.firstOrNull { it.id == state.runtime.connectedServerId }
-                        ?.let { Countries.withoutLeadingFlag(it.remark) }.orEmpty()
-                )
-            } else {
-                strings.trayTooltipOff
-            },
+            tooltip = if (connected) strings.trayTooltipOn(trayTitle) else strings.trayTooltipOff,
             onAction = ::show,
             menu = {
                 Item(strings.trayOpen, onClick = ::show)
                 Item(
                     if (connected || busy) strings.trayDisconnect else strings.trayConnect,
-                    enabled = state.servers.isNotEmpty() || connected,
+                    enabled = state.servers.isNotEmpty() || connected || busy,
                     onClick = controller::toggleConnect
                 )
                 Separator()
@@ -236,7 +252,9 @@ private fun start(paths: AppPaths, args: Array<String>) {
             title = "Volta",
             icon = remember { resourcePainter("icons/volta.png") }
         ) {
-            LaunchedEffect(Unit) { window.minimumSize = java.awt.Dimension(800, 600) }
+            LaunchedEffect(Unit) {
+                window.minimumSize = java.awt.Dimension(minOf(800, initial.width), minOf(600, initial.height))
+            }
             val dark = isDark(state.settings.designTheme)
             LaunchedEffect(state.settings.designTheme, dark, visible) {
                 val (bg, fg) = frameColors(state.settings.designTheme, dark)
@@ -271,6 +289,7 @@ private fun start(paths: AppPaths, args: Array<String>) {
             VoltaDesktopApp(controller, state, view, bridge)
         }
     }
+    lastBounds?.let { WindowLayout.save(layoutFile, it) }
 }
 
 /**

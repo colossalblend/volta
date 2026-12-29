@@ -3,4 +3,7 @@
 <resources>
     <string name="desktop_lite_mode_hint">Без анимаций — для слабых компьютеров</string>
     <string name="desktop_traffic_tap_hint">Нажмите на полоску или проведите по ним мышью, чтобы увидеть день; стрелки листают дни</string>
+    <string name="desktop_scale">Масштаб окна</string>
+    <string name="desktop_keys">Масштаб: Ctrl +/− · Сброс: Ctrl+0 · Разделы: Ctrl+1–6 или Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">Текущий режим прокси отличается от выбранного. Проверьте настройки прокси Windows.</string>
 </resources>

@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">Без анімацій — для слабких комп\'ютерів</string>
     <string name="desktop_traffic_tap_hint">Натисніть на смужку або проведіть по них мишею, щоб побачити день; стрілки гортають дні</string>
+    <string name="desktop_scale">Масштаб вікна</string>
+    <string name="desktop_keys">Масштаб: Ctrl +/− · Скинути: Ctrl+0 · Розділи: Ctrl+1–6 або Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">Поточний режим проксі відрізняється від вибраного. Перевірте налаштування проксі Windows.</string>
+    <string name="gemini_stale">Термін дії перевірки минув</string>
+    <string name="gemini_unconfirmed">Не підтверджено</string>
+    <string name="gemini_unchecked">Не перевірено</string>
+    <string name="gemini_challenge">Потрібно увійти або пройти перевірку</string>
+    <string name="gemini_path_tunnel">Через активний VPN</string>
+    <string name="gemini_path_core">Через цей сервер</string>
+    <string name="gemini_direct">Перевірити без VPN</string>
+    <string name="gemini_direct_warning">Google побачить вашу публічну IP-адресу. Перевірити сторінку Gemini без VPN?</string>
+    <string name="routing_ad_exception">Дозволити рекламу через VPN</string>
+    <string name="routing_preview_partial">Попередня перевірка враховує не всі правила.</string>
+    <string name="routing_rule_conflict">Підходять кілька правил. Результат залежить від їхнього пріоритету.</string>
 </resources>

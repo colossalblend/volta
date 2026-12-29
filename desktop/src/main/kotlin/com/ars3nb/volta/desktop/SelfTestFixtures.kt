@@ -33,7 +33,7 @@ internal object SelfTestFixtures {
         val cases = listOf(
             Case("switch on (object)", 200, home, page("\"45631641\":true", "USA"), GeminiStatus.AVAILABLE, GeminiReason.FLAG_ON),
             Case("switch on (array)", 200, home, page("\"x\":[45631641,null,true]", "DEU"), GeminiStatus.AVAILABLE, GeminiReason.FLAG_ON),
-            Case("country first: Russia", 200, home, page("\"1\":2", "RUS"), GeminiStatus.UNSUPPORTED_REGION, GeminiReason.UNSUPPORTED_REGION_LIST),
+            Case("country alone", 200, home, page("\"1\":2", "RUS"), GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.UNRECOGNIZED),
             // The German exit of November 2026: switch off, the country one Gemini is offered in.
             Case("switch off in a supported country", 200, home, page("\"45631641\":false", "DEU"), GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.UNSURE),
             Case("switch off, no country", 200, home, page("\"45631641\":false", null), GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.UNSURE),
@@ -41,14 +41,15 @@ internal object SelfTestFixtures {
             Case(
                 "another feature's \"not available\"", 200, home,
                 page("\"z\":\"This feature is not available in your country\"", "FRA"),
-                GeminiStatus.AVAILABLE, GeminiReason.SUPPORTED_REGION
+                GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.UNRECOGNIZED
             ),
             Case(
-                "Gemini's own words", 200, home, page("\"z\":\"Gemini isn't available in your country\"", null),
+                "Gemini's own words", 200, home, "<html><h1>Gemini isn't available in your country</h1></html>",
                 GeminiStatus.UNSUPPORTED_REGION, GeminiReason.NOT_AVAILABLE_TEXT
             ),
             Case("cookie wall", 200, "https://consent.google.com/m?continue=x", "<form action=\"https://consent.google.com/save\">", GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CONSENT),
             Case("captcha", 429, "https://www.google.com/sorry/index", "unusual traffic", GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.CAPTCHA),
+            Case("login", 302, "https://accounts.google.com/ServiceLogin", "", GeminiStatus.BLOCKED_OR_ERROR, GeminiReason.SIGN_IN),
             Case("451", 451, home, "", GeminiStatus.UNSUPPORTED_REGION, GeminiReason.LEGAL_BLOCK)
         )
         val wrong = cases.mapNotNull { c ->

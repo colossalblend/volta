@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -21,14 +22,21 @@ import com.ars3nb.volta.data.repository.VoltaRepository
 import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -95,12 +103,14 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
     val enabled: Boolean get() = BuildConfig.OTA
 
     private var download: Job? = null
+    private var operation = 0L
 
     private val direct = OkHttpClient.Builder()
         // Short, so a blocked GitHub falls through to the tunnel quickly.
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 
     /** Through the running tunnel, for networks that let only a whitelist through. */
@@ -116,8 +126,7 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
     suspend fun setBeta(enabled: Boolean) {
         prefs.setUpdateBeta(enabled)
         // Forget what was found on the other channel and look again.
-        if (_state.value !is UpdateState.Downloading) _state.value = UpdateState.Idle
-        check()
+        check(changeChannel = true)
     }
 
     suspend fun setAutoCheck(enabled: Boolean) {
@@ -153,11 +162,22 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
         }
     }
 
-    suspend fun check(): UpdateState {
+    suspend fun check(): UpdateState = check(changeChannel = false)
+
+    private suspend fun check(changeChannel: Boolean, retry: Boolean = false): UpdateState {
         if (!enabled) return UpdateState.Idle
-        val current = _state.value
-        if (current is UpdateState.Checking || current is UpdateState.Downloading) return current
-        _state.value = UpdateState.Checking
+        val caller = currentCoroutineContext()
+        val current: UpdateState
+        val id = synchronized(this) {
+            caller.ensureActive()
+            current = if (changeChannel || retry) UpdateState.Idle else _state.value
+            if (current is UpdateState.Checking || current is UpdateState.Downloading) return current
+            if (!changeChannel && !retry && download?.isActive == true) return current
+            if (changeChannel) download?.cancel()
+            _state.value = UpdateState.Checking
+            if (!retry) ++operation
+            operation
+        }
         val now = System.currentTimeMillis()
         val next = try {
             withContext(Dispatchers.IO) {
@@ -166,31 +186,32 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
                     // Nothing published yet: nothing to update to, and nothing wrong.
                     found == null -> UpdateState.UpToDate(now)
 
-                    found.versionCode <= BuildConfig.VERSION_CODE -> {
-                        // Whatever was downloaded before is installed by now.
-                        updateDir().deleteRecursively()
-                        UpdateState.UpToDate(now)
-                    }
+                    found.versionCode <= BuildConfig.VERSION_CODE -> UpdateState.UpToDate(now)
 
                     verified(found) -> UpdateState.Ready(found)
                     else -> UpdateState.Available(found)
                 }
+            }.also {
+                if (synchronized(this) { operation == id }) prefs.setUpdateLastCheck(now)
             }
         } catch (e: CancellationException) {
             // The screen that asked went away mid-check. Left at Checking, every later
             // check would think one is still running and never look again.
-            if (_state.value is UpdateState.Checking) _state.value = current
+            synchronized(this) { if (operation == id) _state.value = current }
             throw e
         } catch (e: Exception) {
             // Not only network errors: a malformed answer must not leave it at Checking.
             UpdateState.Failed(R.string.settings_update_error_check)
         }
-        prefs.setUpdateLastCheck(now)
-        _state.value = next
-        return next
+        return synchronized(this) {
+            if (operation != id) return UpdateState.Idle
+            _state.value = if (retry && next is UpdateState.Available) UpdateState.Downloading(next.info, 0f) else next
+            next
+        }
     }
 
     /** The button: download what was found (or install what already is) and install it. */
+    @Synchronized
     fun downloadAndInstall() {
         if (!enabled) return
         val info = when (val s = _state.value) {
@@ -199,8 +220,16 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
             is UpdateState.Failed -> s.info
             else -> null
         } ?: return
-        if (download?.isActive == true) return
-        download = scope.launch { fetchAndInstall(info, retry = true) }
+        if (download?.isActive == true || info.versionCode <= BuildConfig.VERSION_CODE) return
+        val id = ++operation
+        _state.value = UpdateState.Downloading(info, 0f)
+        download = scope.launch { fetchAndInstall(info, retry = true) }.also { job ->
+            job.invokeOnCompletion { error ->
+                if (error is CancellationException) synchronized(this) {
+                    if (operation == id && _state.value is UpdateState.Downloading) _state.value = UpdateState.Available(info)
+                }
+            }
+        }
     }
 
     /** True once: the VPN was on when the installer was opened, so turn it back on. */
@@ -211,28 +240,38 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
         val result = withContext(Dispatchers.IO) {
             runCatching { if (!verified(info)) fetchApk(info) }
         }
+        currentCoroutineContext().ensureActive()
         val error = result.exceptionOrNull()
         when {
             error == null -> install(info)
             error is CancellationException -> throw error
             // A newer build replaced this one on GitHub meanwhile: take that one.
             error is GoneException && retry -> {
-                _state.value = UpdateState.Available(info)
-                val next = check()
+                val next = check(changeChannel = false, retry = true)
                 if (next is UpdateState.Available) fetchAndInstall(next.info, retry = false)
-                else if (next is UpdateState.Ready) install(next.info)
+                else if (next is UpdateState.Ready) fetchAndInstall(next.info, retry = false)
             }
 
-            else -> _state.value = UpdateState.Failed(
-                if (error is ChecksumException) R.string.settings_update_error_corrupt
-                else R.string.settings_update_error_download,
-                info
-            )
+            else -> {
+                val caller = currentCoroutineContext()
+                synchronized(this) {
+                    caller.ensureActive()
+                    _state.value = UpdateState.Failed(
+                        if (error is ChecksumException) R.string.settings_update_error_corrupt
+                        else R.string.settings_update_error_download, info
+                    )
+                }
+            }
         }
     }
 
     /** Hands the APK to Android's installer, first asking for the right to install. */
     private suspend fun install(info: UpdateInfo) {
+        if (info.url == betaUrl(BuildConfig.UPDATE_REPO, info.apk.name) && !beta.first()) {
+            _state.value = UpdateState.Idle
+            return
+        }
+        currentCoroutineContext().ensureActive()
         if (!context.packageManager.canRequestPackageInstalls()) {
             _state.value = UpdateState.Ready(info, needsPermission = true)
             runCatching {
@@ -245,18 +284,28 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
             }
             return
         }
-        _state.value = UpdateState.Ready(info)
-        // Installing restarts the app, and the tunnel with it: bring it back afterwards.
-        prefs.setReconnectAfterUpdate(VoltaVpnService.state.value == VpnConnectionState.CONNECTED)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apkFile(info))
-        runCatching {
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apkFile(info))
+            prefs.setReconnectAfterUpdate(VoltaVpnService.state.value == VpnConnectionState.CONNECTED)
+            currentCoroutineContext().ensureActive()
             context.startActivity(
                 Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-        }.onFailure {
+            _state.value = UpdateState.Ready(info)
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                try {
+                    prefs.setReconnectAfterUpdate(false)
+                } catch (failure: IOException) {
+                    e.addSuppressed(failure)
+                }
+            }
+            throw e
+        } catch (_: Exception) {
             _state.value = UpdateState.Failed(R.string.settings_update_error_installer, info)
+            prefs.setReconnectAfterUpdate(false)
         }
     }
 
@@ -268,76 +317,64 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
      */
     private suspend fun findNewest(): UpdateInfo? {
         val repo = BuildConfig.UPDATE_REPO
-        val stable = fetchText(latestUrl(repo, "update.json"))?.let { parseManifest(it) }
+        val stable = fetchText(latestUrl(repo, "update.json"))?.let { text ->
+            parseManifest(text)?.takeIf { it.tag != BETA_TAG } ?: throw IOException("invalid release manifest")
+        }
         val beta = if (prefs.updateBeta.first()) {
             // A missing or broken test build must not hide a good release.
-            runCatching { fetchText(betaUrl(repo, "update.json"))?.let { parseManifest(it) } }.getOrNull()
+            try {
+                fetchText(betaUrl(repo, "update.json"))?.let { parseManifest(it) }
+            } catch (e: IOException) {
+                if (stable == null) throw e
+                null
+            }
         } else {
             null
         }
-        val manifest = listOfNotNull(stable, beta).maxByOrNull { it.versionCode } ?: return null
-        val apk = pickApk(manifest.apks, Build.SUPPORTED_ABIS.toList(), BuildConfig.DEBUG) ?: return null
-        return UpdateInfo(
-            versionCode = manifest.versionCode,
-            versionName = manifest.versionName,
-            xray = manifest.xray,
-            apk = apk,
-            url = assetUrl(repo, manifest.tag, apk.name)
-        )
+        return selectUpdate(repo, stable, beta, Build.SUPPORTED_ABIS.toList(), BuildConfig.DEBUG)
     }
 
     /** The body, or null when GitHub says there's nothing there (or not for us). */
     private fun fetchText(url: String): String? = route { client ->
         client.newCall(request(url)).execute().use { response ->
             when {
-                response.isSuccessful -> response.body?.string()
+                response.code == 200 -> {
+                    val body = response.body ?: throw IOException("empty manifest")
+                    val bytes = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    val input = body.byteStream()
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (bytes.size() + n > 256 * 1024) throw IOException("manifest too large")
+                        bytes.write(buffer, 0, n)
+                    }
+                    bytes.toString("UTF-8")
+                }
                 response.code in NOT_THERE -> null
                 else -> throw IOException("HTTP ${response.code}")
             }
         }
     }
 
-    private fun fetchApk(info: UpdateInfo) {
+    private suspend fun fetchApk(info: UpdateInfo) {
         val target = apkFile(info)
-        // Older downloads are of no use any more.
-        updateDir().apply { mkdirs() }.listFiles()?.forEach { it.delete() }
-        val part = File(target.path + ".part")
-        _state.value = UpdateState.Downloading(info, 0f)
+        val job = currentCoroutineContext()
         route { client ->
+            job.ensureActive()
             client.newCall(request(info.url))
                 .execute().use { response ->
                     if (response.code in NOT_THERE) throw GoneException()
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                    if (response.code != 200) throw IOException("HTTP ${response.code}")
                     val body = response.body ?: throw IOException("empty body")
-                    val total = info.apk.size.takeIf { it > 0 } ?: body.contentLength()
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var read = 0L
-                    var shown = -1
-                    body.byteStream().use { input ->
-                        part.outputStream().use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                output.write(buffer, 0, n)
-                                digest.update(buffer, 0, n)
-                                read += n
-                                val percent = if (total > 0) (read * 100 / total).toInt().coerceAtMost(100) else 0
-                                if (percent != shown) {
-                                    shown = percent
-                                    _state.value = UpdateState.Downloading(info, percent / 100f)
-                                }
-                            }
+                    saveApk(target, info.apk, body.byteStream(), body.contentLength(), { trusted(it, info) }) { progress ->
+                        synchronized(this) {
+                            job.ensureActive()
+                            _state.value = UpdateState.Downloading(info, progress)
                         }
-                    }
-                    if (!hex(digest.digest()).equals(info.apk.sha256, ignoreCase = true)) {
-                        part.delete()
-                        throw ChecksumException()
                     }
                 }
         }
-        target.delete()
-        if (!part.renameTo(target)) throw IOException("could not keep the download")
     }
 
     /**
@@ -349,7 +386,7 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
         return try {
             call(direct)
         } catch (e: IOException) {
-            if (VoltaVpnService.state.value != VpnConnectionState.CONNECTED) throw e
+            if (e is ChecksumException || VoltaVpnService.state.value != VpnConnectionState.CONNECTED) throw e
             call(tunnel)
         }
     }
@@ -362,7 +399,7 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
 
     private fun verified(info: UpdateInfo): Boolean {
         val file = apkFile(info)
-        if (!file.isFile || file.length() != info.apk.size) return false
+        if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() != info.apk.size) return false
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
@@ -372,7 +409,26 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
                 digest.update(buffer, 0, n)
             }
         }
-        return hex(digest.digest()).equals(info.apk.sha256, ignoreCase = true)
+        return hex(digest.digest()).equals(info.apk.sha256, ignoreCase = true) && trusted(file, info)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun trusted(file: File, info: UpdateInfo): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: return false
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        if (archive.packageName != context.packageName || info.versionCode <= BuildConfig.VERSION_CODE) return false
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (archive.longVersionCode != info.versionCode.toLong() || archive.longVersionCode <= installed.longVersionCode) return false
+            val signer = archive.signingInfo ?: return false
+            return acceptsSigners(
+                installed.signingInfo?.apkContentsSigners?.toSet().orEmpty(),
+                signer.apkContentsSigners?.toSet().orEmpty(), signer.signingCertificateHistory?.toSet().orEmpty()
+            )
+        }
+        return archive.versionCode == info.versionCode && archive.versionCode > installed.versionCode &&
+            acceptsSigners(installed.signatures?.toSet().orEmpty(), archive.signatures?.toSet().orEmpty(), emptySet())
     }
 
     private fun notifyAvailable(info: UpdateInfo) {
@@ -425,6 +481,58 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
 
         /** The rolling pre-release CI keeps for the main branch (android.yml: apk-<branch>). */
         internal const val BETA_TAG = "apk-main"
+        private val RELEASE_TAG = Regex("v[A-Za-z0-9._+-]+")
+        private val APK_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._+-]*\\.apk", RegexOption.IGNORE_CASE)
+        private val SHA256 = Regex("[0-9a-fA-F]{64}")
+
+        internal fun <T> acceptsSigners(installed: Set<T>, candidate: Set<T>, history: Set<T>): Boolean =
+            installed.isNotEmpty() && (installed == candidate ||
+                (installed.size == 1 && candidate.size == 1 && history.containsAll(installed) && history.containsAll(candidate)))
+
+        internal fun selectUpdate(
+            repo: String, stable: Manifest?, beta: Manifest?, abis: List<String>, debug: Boolean
+        ): UpdateInfo? {
+            val test = beta?.takeIf { it.tag.isEmpty() || it.tag == BETA_TAG }?.copy(tag = BETA_TAG)
+            return listOfNotNull(stable?.takeUnless { it.tag == BETA_TAG }, test).mapNotNull { m ->
+                val apk = pickApk(m.apks, abis, debug) ?: return@mapNotNull null
+                UpdateInfo(m.versionCode, m.versionName, m.xray, apk, assetUrl(repo, m.tag, apk.name))
+            }.maxByOrNull { it.versionCode }
+        }
+
+        internal fun saveApk(
+            target: File, apk: UpdateApk, input: InputStream, contentLength: Long,
+            trusted: (File) -> Boolean, progress: (Float) -> Unit
+        ) {
+            if (contentLength >= 0 && contentLength != apk.size) throw ChecksumException()
+            val dir = target.absoluteFile.parentFile ?: throw IOException("no download directory")
+            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("could not create download directory")
+            if (dir.usableSpace in 1L until apk.size) throw IOException("not enough space")
+            // PackageManager needs the APK suffix even before the file is published.
+            val part = File.createTempFile("volta-", ".part.apk", dir)
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                var read = 0L
+                part.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (n > apk.size - read) throw ChecksumException()
+                        output.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                        read += n
+                        progress(read.toFloat() / apk.size)
+                    }
+                    if (read != apk.size || !hex(digest.digest()).equals(apk.sha256, true)) throw ChecksumException()
+                    output.fd.sync()
+                }
+                if (!trusted(part)) throw ChecksumException()
+                progress(1f)
+                Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                part.delete()
+            }
+        }
 
         /** A file of the main branch's test build. */
         internal fun betaUrl(repo: String, file: String): String =
@@ -444,17 +552,19 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
 
         internal fun parseManifest(json: String): Manifest? = runCatching {
             val root = JsonParser.parseString(json).asJsonObject
+            val tag = root.get("tag")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            if (tag.isNotEmpty() && tag != BETA_TAG && !RELEASE_TAG.matches(tag)) return null
             Manifest(
-                versionCode = root.get("versionCode").asInt,
+                versionCode = root.get("versionCode").asString.toIntOrNull()?.takeIf { it > 0 } ?: return null,
                 versionName = root.get("versionName")?.asString.orEmpty(),
                 xray = root.get("xray")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
-                tag = root.get("tag")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
+                tag = tag,
                 apks = root.getAsJsonArray("apks").map { item ->
                     val o = item.asJsonObject
                     UpdateApk(
                         abi = o.get("abi").asString,
                         name = o.get("name").asString,
-                        size = o.get("size")?.asLong ?: 0L,
+                        size = o.get("size")?.asString?.toLongOrNull() ?: 0L,
                         sha256 = o.get("sha256")?.asString.orEmpty()
                     )
                 }
@@ -467,7 +577,7 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
          * checksum is never taken, since nothing could tell a broken download from it.
          */
         internal fun pickApk(apks: List<UpdateApk>, abis: List<String>, debug: Boolean): UpdateApk? {
-            val usable = apks.filter { it.sha256.length == 64 && it.size > 0 }
+            val usable = apks.filter { SHA256.matches(it.sha256) && APK_NAME.matches(it.name) && it.size > 0 }
             for (abi in abis) {
                 if (debug) usable.firstOrNull { it.abi == "$abi-debug" }?.let { return it }
                 usable.firstOrNull { it.abi == abi }?.let { return it }

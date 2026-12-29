@@ -3,4 +3,18 @@
 <resources>
     <string name="desktop_lite_mode_hint">Animasiyasız — zəif kompüterlər üçün</string>
     <string name="desktop_traffic_tap_hint">Günü görmək üçün zolağa klikləyin və ya siçanla üzərində sürüşdürün; ox düymələri günləri dəyişir</string>
+    <string name="desktop_scale">Pəncərə miqyası</string>
+    <string name="desktop_keys">Miqyas: Ctrl +/− · Sıfırla: Ctrl+0 · Səhifələr: Ctrl+1–6 və ya Ctrl+Tab</string>
+    <string name="desktop_proxy_mismatch">Cari proksi rejimi seçiləndən fərqlidir. Windows proksi parametrlərini yoxlayın.</string>
+    <string name="gemini_stale">Yoxlamanın müddəti bitib</string>
+    <string name="gemini_unconfirmed">Təsdiqlənməyib</string>
+    <string name="gemini_unchecked">Yoxlanılmayıb</string>
+    <string name="gemini_challenge">Giriş və ya təsdiq tələb olunur</string>
+    <string name="gemini_path_tunnel">Aktiv VPN vasitəsilə</string>
+    <string name="gemini_path_core">Bu server vasitəsilə</string>
+    <string name="gemini_direct">VPN olmadan yoxla</string>
+    <string name="gemini_direct_warning">Google ictimai IP ünvanınızı görəcək. Gemini səhifəsi VPN olmadan yoxlanılsın?</string>
+    <string name="routing_ad_exception">VPN üzərindən reklamlara icazə ver</string>
+    <string name="routing_preview_partial">İlkin baxışda bütün qaydaları qiymətləndirmək mümkün deyil.</string>
+    <string name="routing_rule_conflict">Bir neçə qayda uyğundur. Nəticə onların prioritetindən asılıdır.</string>
 </resources>

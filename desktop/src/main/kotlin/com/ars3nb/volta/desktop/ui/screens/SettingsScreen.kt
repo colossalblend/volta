@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -38,12 +40,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -71,6 +75,9 @@ import com.ars3nb.volta.core.backup.BackupCodec
 import com.ars3nb.volta.desktop.i18n.R
 import com.ars3nb.volta.desktop.i18n.stringResource
 import com.ars3nb.volta.desktop.ui.DesktopBridge
+import com.ars3nb.volta.desktop.ui.AppViewState
+import com.ars3nb.volta.desktop.ui.components.focusOutline
+import com.ars3nb.volta.desktop.ui.components.proxyStatus
 import com.ars3nb.volta.desktop.ui.components.UpdatePanel
 import com.ars3nb.volta.desktop.update.UpdateState
 import java.time.LocalDate
@@ -79,6 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ars3nb.volta.data.model.PingType
 import com.ars3nb.volta.desktop.AppPaths
+import com.ars3nb.volta.desktop.GraphicsMode
 import com.ars3nb.volta.desktop.VoltaController
 import com.ars3nb.volta.desktop.VoltaUiState
 import com.ars3nb.volta.desktop.data.DesignTheme
@@ -116,13 +124,20 @@ fun SettingsScreen(
     openUrl: (String) -> Unit,
     openFolder: (java.io.File) -> Unit,
     bridge: DesktopBridge? = null,
-    update: UpdateState = UpdateState.Idle
+    update: UpdateState = UpdateState.Idle,
+    view: AppViewState? = null
 ) {
     val s = LocalStrings.current
     val st = state.settings
     val palette = VoltaTheme.palette
     val primary = MaterialTheme.colorScheme.primary
-    val ports = state.runtime.ports
+    val proxy = state.proxyStatus(s)
+    val scope = rememberCoroutineScope()
+    var safeGraphics by remember(controller) { mutableStateOf<Boolean?>(null) }
+    var savingGraphics by remember(controller) { mutableStateOf(false) }
+    LaunchedEffect(controller) {
+        safeGraphics = withContext(Dispatchers.IO) { GraphicsMode.isSafe(controller.paths) }
+    }
 
     ScrollPage {
         item(key = "header") { PageHeader(s.navSettings) }
@@ -133,22 +148,39 @@ fun SettingsScreen(
                 Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
                     Text(s.howToPick, style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(10.dp))
-                    SlidingChoice(
-                        options = ConnectMode.entries.toList(),
-                        selected = st.connectMode,
-                        onSelect = controller::setConnectMode,
-                        label = { modeTitle(it, s) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (maxWidth < 600.dp * LocalDensity.current.fontScale) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ConnectMode.entries.forEach { mode ->
+                                    VoltaChip(modeTitle(mode, s), st.connectMode == mode, { controller.setConnectMode(mode) }, rest = MaterialTheme.colorScheme.surfaceVariant)
+                                }
+                            }
+                        } else {
+                            SlidingChoice(
+                                options = ConnectMode.entries.toList(),
+                                selected = st.connectMode,
+                                onSelect = controller::setConnectMode,
+                                label = { modeTitle(it, s) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
                 SwitchRow(
                     icon = Icons.Rounded.SettingsEthernet,
-                    tint = palette.good,
+                    tint = if (proxy?.mismatch == true) palette.fair else primary,
                     title = s.systemProxyTitle,
-                    subtitle = s.systemProxyHint + "\n" + s.localPortsLine(ports?.http ?: st.httpPort, ports?.socks ?: st.socksPort),
+                    subtitle = s.systemProxyHint,
                     checked = st.systemProxy,
                     onChecked = controller::setSystemProxy
                 )
+                if (proxy != null) {
+                    Column(Modifier.padding(start = 48.dp, bottom = 10.dp, end = 8.dp)) {
+                        Text(proxy.title, style = MaterialTheme.typography.labelLarge)
+                        Hint(proxy.ports)
+                        if (proxy.mismatch) Hint(stringResource(R.string.desktop_proxy_mismatch))
+                    }
+                }
                 SwitchRow(
                     icon = Icons.Rounded.PowerSettingsNew,
                     tint = primary,
@@ -179,6 +211,18 @@ fun SettingsScreen(
         item(key = "windows-title") { SectionHeader(s.secWindows) }
         item(key = "windows") {
             VoltaCard(contentPadding = 10) {
+                if (view != null) {
+                    Column(Modifier.padding(6.dp)) {
+                        Text(stringResource(R.string.desktop_scale), style = MaterialTheme.typography.titleSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { view.setScale(view.zoom - 10) }, enabled = view.zoom > 80) { Text("−") }
+                            Text("${view.zoom}%", style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = { view.setScale(view.zoom + 10) }, enabled = view.zoom < 150) { Text("+") }
+                            TextButton(onClick = { view.setScale(100) }, enabled = view.zoom != 100) { Text("100%") }
+                        }
+                        Hint(stringResource(R.string.desktop_keys))
+                    }
+                }
                 if (Autostart.supported) {
                     SwitchRow(
                         icon = Icons.Rounded.DesktopWindows,
@@ -198,21 +242,32 @@ fun SettingsScreen(
                     onChecked = controller::setMinimizeToTray
                 )
                 // «Безопасный режим графики»: read before the window exists, so it lives in its own file.
-                var safeGraphics by remember { mutableStateOf(com.ars3nb.volta.desktop.GraphicsMode.isSafe(controller.paths)) }
-                val graphicsText = com.ars3nb.volta.desktop.GraphicsMode.settingsText(
-                    com.ars3nb.volta.desktop.i18n.Lang.resolve(st.language).code
-                )
-                SwitchRow(
-                    icon = Icons.Rounded.Memory,
-                    tint = palette.home,
-                    title = graphicsText.first,
-                    subtitle = graphicsText.second,
-                    checked = safeGraphics,
-                    onChecked = {
-                        safeGraphics = it
-                        com.ars3nb.volta.desktop.GraphicsMode.setSafe(controller.paths, it)
-                    }
-                )
+                safeGraphics?.let { enabled ->
+                    val graphicsText = GraphicsMode.settingsText(Lang.resolve(st.language).code)
+                    SwitchRow(
+                        icon = Icons.Rounded.Memory,
+                        tint = palette.home,
+                        title = graphicsText.first,
+                        subtitle = graphicsText.second,
+                        checked = enabled,
+                        onChecked = { requested ->
+                            if (!savingGraphics) {
+                                savingGraphics = true
+                                scope.launch {
+                                    try {
+                                        safeGraphics = withContext(Dispatchers.IO) {
+                                            GraphicsMode.setSafe(controller.paths, requested)
+                                            GraphicsMode.isSafe(controller.paths)
+                                        }
+                                        if (safeGraphics != requested) controller.message(s.stateError)
+                                    } finally {
+                                        savingGraphics = false
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
             }
         }
 
@@ -281,7 +336,7 @@ fun SettingsScreen(
             VoltaCard {
                 Text(s.theme, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     DesignTheme.entries.forEach { t ->
                         ThemeCoin(t, label = themeLabel(t, s), selected = st.designTheme == t) { controller.setTheme(t) }
                     }
@@ -328,13 +383,15 @@ fun SettingsScreen(
                     checked = st.sendHwid,
                     onChecked = controller::setSendHwid
                 )
+                var code by remember(controller) { mutableStateOf<String?>(null) }
+                LaunchedEffect(controller) { code = withContext(Dispatchers.IO) { controller.hwid() } }
                 Row(Modifier.fillMaxWidth().padding(start = 48.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(s.deviceCode, style = MaterialTheme.typography.labelMedium)
-                        Hint(controller.hwid())
+                        Hint(code ?: "…")
                     }
-                    IconButton(onClick = {
-                        copyToClipboard(controller.hwid())
+                    IconButton(enabled = code != null, onClick = {
+                        copyToClipboard(code ?: return@IconButton)
                         controller.message(s.msgCodeCopied)
                     }) { Icon(Icons.Rounded.ContentCopy, s.copyCode) }
                 }
@@ -504,6 +561,7 @@ private fun ThemeCoin(theme: DesignTheme, label: String, selected: Boolean, onCl
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .width(72.dp)
+            .focusOutline(RoundedCornerShape(12.dp))
             .semantics { this.selected = selected }
             .clickable(role = Role.RadioButton, onClick = onClick)
     ) {
@@ -526,8 +584,7 @@ private fun ThemeCoin(theme: DesignTheme, label: String, selected: Boolean, onCl
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            maxLines = 1
+            textAlign = TextAlign.Center
         )
     }
 }
