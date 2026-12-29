@@ -49,6 +49,9 @@ import com.ars3nb.volta.ui.components.rememberInternetStatus
 import com.ars3nb.volta.ui.theme.VoltaTheme
 import com.ars3nb.volta.ui.tv.StartFocus
 import com.ars3nb.volta.ui.components.shownIpCountry
+import com.ars3nb.volta.ui.components.flagOf
+import com.ars3nb.volta.ui.components.shownServerName
+import com.ars3nb.volta.ui.theme.rememberReducedMotion
 
 /**
  * Simple mode: the whole app is one big button. It turns the VPN on (Home+LTE picks
@@ -68,20 +71,27 @@ fun SimpleHomeScreen(vm: VoltaViewModel, modifier: Modifier = Modifier) {
     val working = phase != ConnectPhase.IDLE
     val vpn = state.vpnState
     // The guard moving the tunnel to another node: it stays on all the while.
-    val moving = switching != null && (vpn == VpnConnectionState.CONNECTED || vpn == VpnConnectionState.CONNECTING)
-    val on = (state.isConnected || moving) && !working
+    val moving = state.isConnected && (switching != null || working) ||
+        (switching != null && vpn == VpnConnectionState.CONNECTING)
+    val on = state.isConnected || moving
     val starting = !moving && (working || vpn == VpnConnectionState.CONNECTING)
-    val noServers = state.servers.isEmpty() && !state.isConnected
+    val noServers = state.servers.isEmpty() && !on && !starting
+    val still = rememberReducedMotion()
 
     // On a TV the remote starts on the button (once there are servers to connect to).
     val startFocus = remember { FocusRequester() }
     StartFocus(startFocus, target = !noServers, settled = !noServers)
 
     val (title, hint) = when {
+        vpn == VpnConnectionState.DISCONNECTING -> stringResource(R.string.home_simple_turning_off) to ""
         noServers -> stringResource(R.string.home_no_servers) to stringResource(R.string.home_simple_no_servers_hint)
         starting -> stringResource(R.string.home_simple_turning_on) to stringResource(R.string.home_simple_wait)
-        vpn == VpnConnectionState.DISCONNECTING -> stringResource(R.string.home_simple_turning_off) to ""
+        moving -> stringResource(R.string.home_state_switching) to stringResource(R.string.home_simple_wait)
         on -> stringResource(R.string.home_simple_on) to (shownIpCountry(state.ipInfo)?.takeIf { it.isNotBlank() }
+            ?: state.selectedServer?.let { server ->
+                val flag = remember(server.remark) { flagOf(server.remark) }
+                "$flag ${shownServerName(rememberHomeServer(server))}"
+            }
             ?: stringResource(R.string.home_simple_tap_to_turn_off))
         vpn == VpnConnectionState.ERROR ->
             stringResource(R.string.home_simple_failed) to stringResource(R.string.home_simple_tap_again)
@@ -126,7 +136,14 @@ fun SimpleHomeScreen(vm: VoltaViewModel, modifier: Modifier = Modifier) {
                         modifier = Modifier.focusRequester(startFocus)
                     )
                     Spacer(Modifier.height(20.dp))
-                    AnimatedContent(
+                    val titleColor = when {
+                        on -> palette.good
+                        vpn == VpnConnectionState.ERROR -> palette.poor
+                        else -> MaterialTheme.colorScheme.onBackground
+                    }
+                    if (still || vpn == VpnConnectionState.ERROR || vpn == VpnConnectionState.DISCONNECTED && !working) {
+                        Text(title, style = MaterialTheme.typography.displaySmall, color = titleColor, textAlign = TextAlign.Center)
+                    } else AnimatedContent(
                         targetState = title,
                         transitionSpec = {
                             (slideInVertically { it / 2 } + fadeIn()) togetherWith
@@ -137,11 +154,7 @@ fun SimpleHomeScreen(vm: VoltaViewModel, modifier: Modifier = Modifier) {
                         Text(
                             text,
                             style = MaterialTheme.typography.displaySmall,
-                            color = when {
-                                on -> palette.good
-                                vpn == VpnConnectionState.ERROR -> palette.poor
-                                else -> MaterialTheme.colorScheme.onBackground
-                            },
+                            color = titleColor,
                             textAlign = TextAlign.Center
                         )
                     }

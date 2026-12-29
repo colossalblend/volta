@@ -3,6 +3,8 @@ package com.ars3nb.volta.core.balancer
 import com.ars3nb.volta.core.ping.NetworkProbe
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.NetworkRegime
+import com.ars3nb.volta.data.model.PingResult
+import com.ars3nb.volta.data.model.PingType
 import com.ars3nb.volta.data.model.ProtocolType
 import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.ServerRole
@@ -225,6 +227,125 @@ class AutoBalancerTest {
         // Nothing answered: keep the holder.
         val silent = listOf(rank(openFlux, -1, ok = false), rank(holder, -1, ok = false))
         assertEquals(1L, AutoBalancer.select(silent, holder, pool, guessed = setOf(2L))?.id)
+    }
+
+    @Test
+    fun aRememberedEstimateLosesToAConfirmedExitEvenWithOldHistory() {
+        val remembered = server(1, ewma = 10, favorite = true)
+        val working = server(2, ewma = 350)
+        val pool = listOf(remembered, working)
+        val tcp = AutoBalancer.Ranked(remembered, 5, 10, true)
+        val exit = AutoBalancer.Ranked(working, 350, 350, true, confirmed = true)
+        for (holder in listOf(remembered, working, null)) {
+            assertEquals(working, AutoBalancer.select(listOf(tcp, exit), holder, pool))
+        }
+        assertFalse(AutoBalancer.beats(tcp, exit))
+        assertTrue(AutoBalancer.beats(exit, tcp))
+    }
+
+    @Test
+    fun confirmationIsScopedToTheCurrentMeasurement() {
+        val node = server(1, ewma = 200)
+        val real = PingResult("n1.example", PingType.REAL_DELAY, 280, true)
+        for (type in listOf(PingType.TCP, PingType.HTTP_GET, PingType.ICMP)) {
+            assertFalse(AutoBalancer.rank(node, listOf(real.copy(type = type))).confirmed)
+        }
+        val carrier = real.copy(estimate = true, latencyMs = 5)
+        val estimate = AutoBalancer.rank(node, listOf(carrier))
+        assertFalse(estimate.confirmed)
+        assertEquals(200L, estimate.ewmaMs)
+        val failed = real.copy(success = false, latencyMs = -1)
+        assertFalse(AutoBalancer.rank(node, listOf(failed)).confirmed)
+        val tcp = real.copy(type = PingType.TCP, estimate = true, latencyMs = 5)
+        val broken = AutoBalancer.rank(node, listOf(tcp, failed))
+        assertFalse(broken.ok)
+        assertFalse(broken.confirmed)
+        assertEquals(200L, broken.ewmaMs)
+        val mixed = AutoBalancer.rank(node, listOf(real, carrier, failed))
+        assertTrue(mixed.confirmed)
+        assertEquals(280L, mixed.latencyMs)
+        assertTrue(mixed.figureMs > 280L)
+    }
+
+    @Test
+    fun estimatesCannotHideTheSwitchMarginsBetweenConfirmedExits() {
+        val pool = listOf(server(1), server(2), server(3))
+        fun pick(ms: Long) = AutoBalancer.select(
+            listOf(ranked(3, 5), ranked(2, ms).copy(confirmed = true), ranked(1, 200).copy(confirmed = true)),
+            pool.first(), pool
+        )
+        assertEquals(1L, pick(171)?.id)
+        assertEquals(2L, pick(170)?.id)
+    }
+
+    @Test
+    fun anUnmeasuredLiveExitStaysUnlessItIsOutsideTheAllowedPool() {
+        val live = server(1)
+        val tcp = ranked(2, 10)
+        val pool = listOf(live, tcp.server)
+        assertEquals(live, AutoBalancer.select(listOf(tcp), null, pool, confirmedId = live.id))
+        assertEquals(tcp.server, AutoBalancer.select(listOf(tcp), live, listOf(tcp.server), confirmedId = live.id))
+    }
+
+    @Test
+    fun providerBalancersAreNeverContendersWinnersOrFallbacks() {
+        val auto = server(1, ServerRole.AUTO, ewma = 5).copy(latencyMs = 5, lastPingAt = 100)
+        val one = listOf(auto)
+        val result = AutoBalancer.Ranked(auto, 5, 5, true)
+        for (scope in BalancerScope.entries) assertTrue(AutoBalancer.poolFor(one, scope).isEmpty())
+        for (regime in NetworkRegime.entries) assertTrue(AutoBalancer.filterByRegime(one, regime).isEmpty())
+        assertTrue(AutoBalancer.raceContenders(one, auto, now = 100).isEmpty())
+        assertTrue(AutoBalancer.raceTiers(one).isEmpty())
+        assertEquals(null, AutoBalancer.select(listOf(result), auto, one))
+        assertEquals(null, AutoBalancer.select(emptyList(), auto, one))
+        assertEquals(null, AutoBalancer.select(emptyList(), null, one))
+        val home = server(2, ewma = 200)
+        assertEquals(home, AutoBalancer.select(listOf(result), auto, one + home))
+        assertEquals(home, AutoBalancer.select(emptyList(), auto, one + home))
+    }
+
+    @Test
+    fun aProviderNameStillExcludesAManuallyRegroupedNode() {
+        val provider = server(1, ewma = 5).copy(remark = "Auto", roleManual = true, latencyMs = 5)
+        val pool = listOf(provider)
+        assertTrue(AutoBalancer.poolFor(pool, BalancerScope.NORMAL).isEmpty())
+        assertTrue(AutoBalancer.raceContenders(pool, provider, now = 100).isEmpty())
+        assertTrue(AutoBalancer.raceTiers(pool).isEmpty())
+        assertEquals(null, AutoBalancer.select(emptyList(), provider, pool, confirmedId = provider.id))
+    }
+
+    @Test
+    fun aRemovedOrReclassifiedHolderCannotReenterThePoolThroughHistory() {
+        val old = server(1, ewma = 5).copy(latencyMs = 5)
+        val rank = AutoBalancer.Ranked(old, 5, 5, true)
+        for (pool in listOf(emptyList(), listOf(old.copy(role = ServerRole.AUTO)))) {
+            assertTrue(AutoBalancer.raceContenders(pool, old, now = 100).isEmpty())
+            assertEquals(null, AutoBalancer.select(listOf(rank), old, pool))
+            assertEquals(null, AutoBalancer.select(emptyList(), old, pool))
+        }
+        val changed = old.copy(address = "replacement.example")
+        assertEquals(listOf(changed), AutoBalancer.raceContenders(listOf(changed), old, now = 100))
+    }
+
+    @Test
+    fun equalScoresRemainDeterministicAcrossSubscriptionReordering() {
+        val pool = listOf(3L, 1L, 2L).map { server(it, ewma = 100).copy(latencyMs = 100, lastPingAt = 90) }
+        for (order in listOf(pool, pool.reversed())) {
+            val ranked = order.map { AutoBalancer.Ranked(it, 100, 100, true) }
+            assertEquals(listOf(1L, 2L, 3L), AutoBalancer.raceContenders(order, null, 100).map { it.id })
+            assertEquals(listOf(1L, 2L, 3L), AutoBalancer.raceTiers(order).single().map { it.id })
+            assertEquals(1L, AutoBalancer.select(ranked, null, order)?.id)
+            assertEquals(1L, AutoBalancer.select(emptyList(), null, order)?.id)
+            assertEquals(3L, AutoBalancer.select(ranked, pool.first(), order)?.id)
+        }
+    }
+
+    @Test
+    fun futureHistoryDoesNotOutrankARecentMeasurement() {
+        val future = server(1, ewma = 5).copy(latencyMs = 5, lastPingAt = 101)
+        val recent = server(2, ewma = 80).copy(latencyMs = 80, lastPingAt = 95)
+        val contenders = AutoBalancer.raceContenders(listOf(future, recent), null, now = 100)
+        assertEquals(listOf(recent, future), contenders)
     }
 
     @Test

@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">Спачатку хуткія</string>
     <string name="servers_sort_name">Па назве</string>
     <string name="servers_sort_subscription">Па падпісцы</string>
+    <string name="servers_sort_stability">Спачатку стабільныя</string>
+    <string name="servers_filter_ai">З пазнакай ШІ</string>
+    <string name="servers_filter_no_ai">Без пазнакі ШІ</string>
+    <string name="servers_filter_gaming">Гульні</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">Пратакол</string>
+    <string name="servers_filter_transport">Транспарт</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">Дзеянні з серверам</string>

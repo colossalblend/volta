@@ -5,9 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Build
 import android.provider.Settings
 import android.telephony.CellSignalStrengthGsm
@@ -50,10 +50,13 @@ object InternetCheck {
         NO_NETWORK,
 
         /** Only mobile data, and it is 2G or has no signal: the VPN may not get through. */
-        WEAK_MOBILE;
+        WEAK_MOBILE,
+
+        /** The active network requires sign-in before VPN traffic can resume. */
+        CAPTIVE;
 
         /** Connecting can only spin: say so instead. */
-        val blocksConnect: Boolean get() = this == AIRPLANE || this == NO_NETWORK
+        val blocksConnect: Boolean get() = this == AIRPLANE || this == NO_NETWORK || this == CAPTIVE
     }
 
     enum class Generation { UNKNOWN, SLOW_2G, FASTER }
@@ -68,7 +71,8 @@ object InternetCheck {
         val cellularDownKbps: Int = 0,
         val generation: Generation = Generation.UNKNOWN,
         /** Signal bars of the mobile-data SIM, 0..4; -1 when unknown. */
-        val signalLevel: Int = -1
+        val signalLevel: Int = -1,
+        val captive: Boolean = false
     )
 
     /**
@@ -79,6 +83,7 @@ object InternetCheck {
     const val SLOW_KBPS = 200
 
     fun decide(s: Signals): Status = when {
+        s.captive -> Status.CAPTIVE
         // Airplane mode with Wi-Fi on is fine: there is internet.
         s.hasNonCellular -> Status.OK
         s.airplaneMode && !s.hasCellular -> Status.AIRPLANE
@@ -95,28 +100,16 @@ object InternetCheck {
         runCatching { decide(read(context)) }.getOrDefault(Status.OK)
 
     fun read(context: Context): Signals {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-            ?: return Signals(airplaneMode = false, hasNonCellular = true, hasCellular = false)
-        var nonCellular = false
-        var cellular = false
-        var kbps = 0
-        @Suppress("DEPRECATION")
-        for (network in cm.allNetworks) {
-            val caps = cm.getNetworkCapabilities(network) ?: continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                cellular = true
-                kbps = maxOf(kbps, caps.linkDownstreamBandwidthKbps)
-            } else {
-                nonCellular = true
-            }
-        }
+        val (path, caps) = DeviceState.defaultPath(context)
+        val usable = path == DeviceState.Underlying.OK
+        val cellular = usable && caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val kbps = if (cellular) caps?.linkDownstreamBandwidthKbps ?: 0 else 0
         val airplane = runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
         }.getOrDefault(false)
-        val (generation, level) = if (cellular && !nonCellular) cell(context) else Generation.UNKNOWN to -1
-        return Signals(airplane, nonCellular, cellular, kbps, generation, level)
+        val (generation, level) = if (cellular) cell(context) else Generation.UNKNOWN to -1
+        return Signals(airplane, usable && !cellular, cellular, kbps, generation, level,
+            captive = path == DeviceState.Underlying.CAPTIVE)
     }
 
     /**
@@ -168,12 +161,9 @@ object InternetCheck {
             override fun onAvailable(network: Network) = changed()
             override fun onLost(network: Network) = changed()
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = changed()
         }
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
-        val registered = runCatching { cm?.registerNetworkCallback(request, callback) }.isSuccess && cm != null
+        val registered = runCatching { cm?.registerDefaultNetworkCallback(callback) }.isSuccess && cm != null
 
         val airplane = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) = changed()
@@ -198,7 +188,7 @@ object InternetCheck {
             runCatching { app.unregisterReceiver(airplane) }
         }
     }
-        // Each read is several binder calls (every network, the modem's signal): off the
+        // Each read is several binder calls (default path, the modem's signal): off the
         // main thread, where the home screen collects this every 15 s and on every change.
         .flowOn(Dispatchers.IO)
         .distinctUntilChanged()

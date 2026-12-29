@@ -210,4 +210,16 @@
         <item quantity="many">%1$d موقعًا</item>
         <item quantity="other">%1$d موقع</item>
     </plurals>
+    <string name="routing_include_empty">اختر تطبيقًا مثبّتًا واحدًا على الأقل قبل الاتصال.</string>
+    <string name="routing_bypass_filters">تتجاوز التطبيقات خارج شبكة VPN فلاترها أيضًا.</string>
+    <string name="routing_ad_exception">السماح بالإعلانات عبر VPN</string>
+    <string name="routing_preview_partial">لا يمكن لهذه المعاينة تقييم جميع القواعد.</string>
+    <string name="routing_rule_conflict">تنطبق عدة قواعد. تحدد أولوياتها النتيجة.</string>
+    <string name="routing_geo_last_download">آخر تنزيل لبيانات GeoIP / GeoSite: %1$s</string>
+    <string name="routing_geo_rollback">استعادة بيانات GeoIP وGeoSite السابقة</string>
+    <string name="routing_geo_confirm">هل تريد استعادة البيانات المحلية السابقة لـ «%1$s»؟ سيؤثر ذلك في ملفات GeoIP وGeoSite لهذا الاشتراك فقط. ستبقى الخوادم والقواعد دون تغيير.</string>
+    <string name="routing_geo_working">جارٍ استعادة البيانات المحلية…</string>
+    <string name="routing_geo_restored">تمت استعادة البيانات المحلية. طبّق تغييرات التوجيه أو أعد الاتصال لاستخدامها.</string>
+    <string name="routing_geo_unavailable">تعذرت استعادة البيانات المحلية. قد لا تتوفر نسخة سابقة صالحة للاستخدام.</string>
+    <string name="routing_geo_unknown">تعذر تأكيد نتيجة الاستعادة.</string>
 </resources>

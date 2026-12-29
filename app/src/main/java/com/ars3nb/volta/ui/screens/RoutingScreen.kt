@@ -90,6 +90,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +113,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ars3nb.volta.R
 import com.ars3nb.volta.core.routing.HappRoutingParser
 import com.ars3nb.volta.core.routing.Presets
+import com.ars3nb.volta.core.routing.RoutePolicy
 import com.ars3nb.volta.core.routing.RoutingEngine
 import com.ars3nb.volta.core.routing.RoutingNames
 import com.ars3nb.volta.core.routing.RoutingResolver
@@ -175,7 +179,7 @@ fun RoutingScreen(vm: VoltaViewModel, onOpenPerApp: () -> Unit) {
         label = "routingPage"
     ) { profile ->
         if (profile != null) {
-            RuleEditorPage(vm = vm, profile = profile, onClose = { editingId = null })
+            RuleEditorPage(vm = vm, profile = profile, adBlock = adBlock, onClose = { editingId = null })
         } else Scaffold(
             topBar = {
                 TopAppBar(
@@ -623,6 +627,7 @@ private fun SplitTunnelCard(
     )
     val subtitle = when {
         mode == PerAppMode.OFF -> stringResource(R.string.routing_split_off_hint)
+        mode == PerAppMode.INCLUDE && packages.isEmpty() -> stringResource(R.string.routing_selected_count, 0)
         packages.isEmpty() -> stringResource(R.string.routing_split_empty)
         else -> pluralStringResource(R.plurals.routing_apps_count, packages.size, packages.size)
     }
@@ -902,12 +907,42 @@ private fun NameDialog(
 private fun RuleEditorPage(
     vm: VoltaViewModel,
     profile: RoutingProfileEntity,
+    adBlock: AdBlockMode,
     onClose: () -> Unit
 ) {
     var rules by remember(profile.id) { mutableStateOf(vm.parseRules(profile.rulesJson)) }
     var changed by remember(profile.id) { mutableStateOf(false) }
     var expandedId by remember(profile.id) { mutableStateOf<String?>(null) }
     var showJson by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val owner = profile.sourceSubscriptionId
+    var restore by remember(owner, profile.geoUpdatedAt) { mutableStateOf<Int?>(null) }
+    if (owner != null && restore != null) {
+        val busy = restore == R.string.routing_geo_working
+        val confirm = restore == R.string.routing_geo_confirm
+        AlertDialog(
+            onDismissRequest = { if (!busy) restore = null },
+            title = { Text(stringResource(R.string.routing_geo_rollback)) },
+            text = { Text(stringResource(restore ?: R.string.routing_geo_unknown, shownProfileName(profile))) },
+            confirmButton = {
+                if (confirm) TextButton(onClick = {
+                    if (restore != R.string.routing_geo_confirm) return@TextButton
+                    restore = R.string.routing_geo_working
+                    scope.launch {
+                        restore = try {
+                            if (vm.rollbackGeo(owner)) R.string.routing_geo_restored else R.string.routing_geo_unavailable
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) { R.string.routing_geo_unknown }
+                    }
+                }) { Text(stringResource(R.string.routing_geo_rollback)) }
+                else if (!busy) TextButton(onClick = { restore = null }) { Text(stringResource(R.string.routing_done)) }
+            },
+            dismissButton = {
+                if (confirm) TextButton(onClick = { restore = null }) { Text(stringResource(R.string.routing_cancel)) }
+            }
+        )
+    }
 
     fun update(next: List<RoutingRuleDto>) {
         rules = next
@@ -957,7 +992,16 @@ private fun RuleEditorPage(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "quick") {
+                if (owner != null && (profile.geoUpdatedAt > 0 || profile.geoipUrl.isNotBlank() || profile.geositeUrl.isNotBlank())) {
+                    if (profile.geoUpdatedAt > 0) Hint(stringResource(R.string.routing_geo_last_download,
+                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(profile.geoUpdatedAt))))
+                    TextButton(onClick = { restore = R.string.routing_geo_confirm }) {
+                        Text(stringResource(R.string.routing_geo_rollback))
+                    }
+                }
                 QuickAddCard(
+                    rules, profile.useProviderRules, adBlock,
+                    onException = { entry -> update(listOf(entry) + rules.filterNot { it.id == entry.id }) },
                     onAdd = { entry, outbound ->
                         update(addEntry(rules, entry, outbound))
                     }
@@ -1082,7 +1126,8 @@ private fun addEntry(
 }
 
 @Composable
-private fun QuickAddCard(onAdd: (Presets.Entry, RouteOutbound) -> Unit) {
+private fun QuickAddCard(rules: List<RoutingRuleDto>, provider: Boolean, mode: AdBlockMode,
+                         onException: (RoutingRuleDto) -> Unit, onAdd: (Presets.Entry, RouteOutbound) -> Unit) {
     var text by remember { mutableStateOf("") }
     var outbound by remember { mutableStateOf(RouteOutbound.PROXY) }
     var error by remember { mutableStateOf(false) }
@@ -1128,6 +1173,27 @@ private fun QuickAddCard(onAdd: (Presets.Entry, RouteOutbound) -> Unit) {
         )
         Spacer(Modifier.height(4.dp))
         OutboundPicker(selected = outbound, onSelect = { outbound = it })
+        val result = remember(text, rules, provider, mode) { RoutePolicy.preview(text, rules, provider, mode) }
+        if (result != null) {
+            val label = when (result.source) {
+                "ads" -> R.string.routing_adblock_title
+                "provider" -> R.string.routing_provider_rules
+                "builtin" -> R.string.routing_profile_builtin
+                "default" -> R.string.routing_default
+                else -> R.string.routing_profile_custom
+            }
+            val prefix = if (result.conflict) "⚠ " else ""
+            val name = if (result.name.isBlank()) "" else " · " + shownRuleName(result.name)
+            Hint(prefix + stringResource(label) + name + " → " + actionLabel(result.outbound) + if (result.partial) " ?" else "")
+                if (result.partial) Hint(stringResource(R.string.routing_preview_partial))
+                if (result.conflict) Hint(stringResource(R.string.routing_rule_conflict))
+            val entry = RoutePolicy.exception(text)
+            if (entry != null && mode != AdBlockMode.OFF && rules.none { it.id == entry.id }) {
+                TextButton(onClick = { onException(entry) }) {
+                    Text(stringResource(R.string.routing_ad_exception) + ": " + entry.name)
+                }
+            }
+        }
     }
 }
 
@@ -1223,7 +1289,8 @@ private fun RuleCard(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    shownRuleName(rule.name).ifBlank { stringResource(R.string.routing_rule_untitled) },
+                    if (RoutePolicy.isException(rule)) stringResource(R.string.routing_adblock_title) + " − " + rule.name
+                    else shownRuleName(rule.name).ifBlank { stringResource(R.string.routing_rule_untitled) },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
@@ -1263,7 +1330,7 @@ private fun RuleCard(
                         )
                     )
                 }
-                // Shows a name Volta gave in the app's language; typing makes it the user's own.
+                if (!RoutePolicy.isException(rule)) {
                 OutlinedTextField(
                     value = shownRuleName(rule.name),
                     onValueChange = { onUpdate(rule.copy(name = it)) },
@@ -1277,6 +1344,7 @@ private fun RuleCard(
                     rule = rule,
                     onChange = onUpdate
                 )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { onMove(-1) }, enabled = canMoveUp) {
                         Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.routing_move_up))

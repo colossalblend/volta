@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">最快优先</string>
     <string name="servers_sort_name">按名称</string>
     <string name="servers_sort_subscription">按订阅</string>
+    <string name="servers_sort_stability">稳定性优先</string>
+    <string name="servers_filter_ai">有 AI 标签</string>
+    <string name="servers_filter_no_ai">无 AI 标签</string>
+    <string name="servers_filter_gaming">游戏</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">协议</string>
+    <string name="servers_filter_transport">传输方式</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">服务器操作</string>

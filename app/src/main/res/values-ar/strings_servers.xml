@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">الأسرع أولًا</string>
     <string name="servers_sort_name">حسب الاسم</string>
     <string name="servers_sort_subscription">حسب الاشتراك</string>
+    <string name="servers_sort_stability">الأكثر استقرارًا أولًا</string>
+    <string name="servers_filter_ai">مع وسم الذكاء الاصطناعي</string>
+    <string name="servers_filter_no_ai">بلا وسم الذكاء الاصطناعي</string>
+    <string name="servers_filter_gaming">الألعاب</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">البروتوكول</string>
+    <string name="servers_filter_transport">النقل</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">إجراءات الخادم</string>

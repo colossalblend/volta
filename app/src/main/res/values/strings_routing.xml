@@ -3,6 +3,11 @@
      Names Volta gives the sets and rules it makes are stored in Russian and matched on; these
      are only how they are shown (see RoutingNames). -->
 <resources>
+    <string name="routing_include_empty">Select at least one installed app before connecting.</string>
+    <string name="routing_bypass_filters">Apps outside the VPN also bypass its filters.</string>
+    <string name="routing_ad_exception">Allow ads via VPN</string>
+    <string name="routing_preview_partial">This preview cannot evaluate all rules.</string>
+    <string name="routing_rule_conflict">Several rules match. The result follows their priority.</string>
     <string name="routing_title">Routing</string>
     <string name="routing_new_profile">New profile</string>
     <string name="routing_filters">Filters</string>
@@ -20,6 +25,13 @@
     <string name="routing_delete_text">Subscriptions that used it will switch to the default profile.</string>
     <string name="routing_delete">Delete</string>
     <string name="routing_cancel">Cancel</string>
+    <string name="routing_geo_last_download">Last GeoIP / GeoSite download: %1$s</string>
+    <string name="routing_geo_rollback">Restore previous GeoIP / GeoSite data</string>
+    <string name="routing_geo_confirm">Restore the previous local data for “%1$s”? This affects only this subscription’s GeoIP and GeoSite files. Servers and rules stay unchanged.</string>
+    <string name="routing_geo_working">Restoring local data…</string>
+    <string name="routing_geo_restored">Local data restored. Apply routing changes or reconnect to use it.</string>
+    <string name="routing_geo_unavailable">Could not restore local data. A usable previous copy may be unavailable.</string>
+    <string name="routing_geo_unknown">Could not confirm the result of the restore.</string>
     <string name="routing_pending">Changes will take effect after reconnecting</string>
     <string name="routing_apply">Apply</string>
     <string name="routing_active_now">In use now</string>

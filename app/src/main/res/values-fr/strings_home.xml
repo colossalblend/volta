@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">Impossible d’ouvrir le fichier</string>
     <string name="home_backup_restore_failed">Impossible de restaurer depuis le fichier</string>
     <string name="home_phase_preparing">Préparation de la connexion…</string>
+    <string name="home_phase_rechecking">Vérification de l’accès…</string>
     <string name="home_phase_probing">Vérification du réseau : Home ou LTE…</string>
     <string name="home_phase_measuring">Recherche du serveur le plus rapide…</string>
     <string name="home_phase_refining">Comparaison des meilleurs serveurs…</string>

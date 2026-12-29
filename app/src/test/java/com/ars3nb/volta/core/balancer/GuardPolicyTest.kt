@@ -58,9 +58,18 @@ class GuardPolicyTest {
     fun trafficAndTunnelChecks() {
         assertTrue(GuardPolicy.trafficProvesAlive(64 * 1024))
         assertFalse(GuardPolicy.trafficProvesAlive(2_000))
-        assertTrue(GuardPolicy.tunnelConfirmsSlow(-1))
+        assertFalse(GuardPolicy.trafficProvesAlive(-1)) // counters reset when the core changes
         assertTrue(GuardPolicy.tunnelConfirmsSlow(2_000))
         assertFalse(GuardPolicy.tunnelConfirmsSlow(300))
+    }
+
+    @Test
+    fun aMissingReplyIsNotASecondLatencySampleForAnOptionalSwitch() {
+        assertTrue(GuardPolicy.isSlow(1_100, 400))
+        assertFalse(GuardPolicy.tunnelConfirmsSlow(-1))
+        assertFalse(GuardPolicy.tunnelConfirmsSlow(0))
+        assertFalse(GuardPolicy.tunnelConfirmsSlow(1_499))
+        assertTrue(GuardPolicy.tunnelConfirmsSlow(1_500))
     }
 
     @Test
@@ -71,6 +80,46 @@ class GuardPolicyTest {
         assertEquals(GuardPolicy.BASE_INTERVAL_MS, GuardPolicy.interval(true, true, true))
         assertFalse(GuardPolicy.fullAllowed(batteryLow = true, charging = false))
         assertTrue(GuardPolicy.fullAllowed(batteryLow = true, charging = true))
+    }
+
+    @Test
+    fun wakeIsLightAndRepeatedScreenEventsDoNotStartMoreChecks() {
+        val schedule = GuardPolicy.Schedule(1_000)
+        assertEquals(120_000L, schedule.waitMs(1_000, 120_000))
+        schedule.pause()
+        assertEquals(0L, schedule.waitMs(61_000, 120_000))
+        schedule.checked(61_000, full = false)
+        schedule.pause()
+        assertTrue(schedule.waitMs(62_000, 120_000) > 0)
+        assertEquals(0L, schedule.waitMs(1_000_000, 240_000))
+        assertFalse(schedule.fullDue(1_000_000, saver = false))
+        schedule.checked(1_000_000, full = false)
+        assertEquals(240_000L, schedule.waitMs(1_000_000, 240_000))
+        assertTrue(schedule.fullDue(1_240_000, saver = false))
+    }
+
+    @Test
+    fun offlineFallbackIsRareAndDoesNotSpendTheFullCheck() {
+        val schedule = GuardPolicy.Schedule(0)
+        schedule.offline(1_800_000)
+        assertEquals(240_000L, schedule.waitMs(1_800_000, 240_000))
+        schedule.pause() // wake after network returned
+        assertEquals(0L, schedule.waitMs(1_800_001, 240_000))
+        assertFalse(schedule.fullDue(1_800_001, saver = true))
+        schedule.checked(1_800_001, full = false)
+        assertTrue(schedule.fullDue(2_040_001, saver = true))
+        schedule.checked(2_040_001, full = true)
+        assertFalse(schedule.fullDue(2_940_001, saver = true))
+        assertTrue(schedule.fullDue(3_840_001, saver = true))
+    }
+
+    @Test
+    fun activeTransferAndServiceCheckTakePriorityOverPeriodicGuard() {
+        assertFalse(GuardPolicy.defer(false, 0, 0))
+        assertTrue(GuardPolicy.defer(true, 0, 0))
+        assertTrue(GuardPolicy.defer(false, 1_000, 0))
+        assertTrue(GuardPolicy.defer(false, 0, 100_000))
+        assertFalse(GuardPolicy.defer(false, 0, 12))
     }
 
     @Test

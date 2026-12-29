@@ -9,8 +9,11 @@ import com.ars3nb.volta.R
 import com.ars3nb.volta.core.openflux.OpenFluxLink
 import com.ars3nb.volta.core.routing.RoutingNames
 import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
+import com.ars3nb.volta.core.server.ServerPresentation
 import com.ars3nb.volta.data.model.IpInfo
 import com.ars3nb.volta.data.model.RoutingProfileEntity
+import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.SubscriptionEntity
 
 // Names that are stored but were made by Volta, shown in the app's language. A name the
@@ -47,6 +50,17 @@ fun subscriptionName(context: Context, name: String): String = RoutingNames.subs
 @ReadOnlyComposable
 fun shownServerName(remark: String): String =
     OpenFluxLink.shownRemark(screenContext(), Countries.withoutLeadingFlag(remark))
+
+/** Use the formatted title only for display. The actions sheet still takes the original remark. */
+@Composable
+@ReadOnlyComposable
+fun shownServerName(presentation: ServerPresentation): String =
+    OpenFluxLink.shownRemark(screenContext(), presentation.title)
+
+@Composable
+@ReadOnlyComposable
+fun shownServerName(server: ServerEntity): String =
+    shownServerName(ServerNames.display(server, LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()))
 
 /** The country of the address the internet sees, in the app's language. */
 @Composable

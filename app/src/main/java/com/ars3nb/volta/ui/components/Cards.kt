@@ -16,11 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.ui.draw.rotate
 import com.ars3nb.volta.core.openflux.OpenFluxLink
-import com.ars3nb.volta.core.parser.AmneziaConfigs
 import com.ars3nb.volta.core.ping.LiveCheck
 import com.ars3nb.volta.core.ping.displayPing
 import com.ars3nb.volta.core.ping.SweepBoard
 import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
+import com.ars3nb.volta.core.server.ServerPresentation
 import com.ars3nb.volta.data.model.ProtocolType
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -38,6 +39,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
@@ -89,11 +93,7 @@ import com.ars3nb.volta.ui.theme.VoltaTheme
 import com.ars3nb.volta.ui.theme.rememberReducedMotion
 import com.ars3nb.volta.ui.tv.focusRing
 
-/**
- * One server. On its own it is a card with the country flag; inside a country card
- * ([inGroup]) it is a flat row whose badge shows the protocol instead, since the flag
- * is already in the country header.
- */
+/** Both the flat list and country groups keep the server's own flag. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ServerRow(
@@ -108,7 +108,10 @@ fun ServerRow(
     /** This row's answer in a running "check all" (see SweepBoard); null: the stored one. */
     live: LiveCheck? = null,
     /** The clock the stored figure's age is judged by; 0 never dims it. */
-    now: Long = 0
+    now: Long = 0,
+    presentation: ServerPresentation = ServerNames.display(server),
+    geminiConfirmed: Boolean = false,
+    expireAt: Long = 0
 ) {
     val palette = VoltaTheme.palette
     val scheme = MaterialTheme.colorScheme
@@ -175,24 +178,30 @@ fun ServerRow(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
+                val title = shownServerName(presentation)
+                val suffix = presentation.number?.let { " №$it" }?.takeIf { title.endsWith(it) }.orEmpty()
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (server.isFavorite) {
-                        Icon(
-                            Icons.Rounded.Star,
-                            null,
-                            tint = scheme.primary,
-                            modifier = Modifier.padding(end = 4.dp).size(15.dp)
-                        )
-                    }
                     Text(
-                        shownServerName(server.remark),
+                        title.removeSuffix(suffix),
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (suffix.isNotEmpty()) {
+                        Text(suffix, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (presentation.ai) Text("AI", modifier = Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = scheme.primary)
                 }
-                // Where it came from, in words; the connection details stay out of sight.
+                Text(
+                    transportLabel(server, presentation),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     subscriptionName.ifBlank { stringResource(R.string.servers_added_manually) },
                     style = MaterialTheme.typography.bodySmall,
@@ -200,6 +209,10 @@ fun ServerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (expireAt > 0) {
+                    Text(formatExpiry(LocalContext.current.resources, expireAt),
+                        style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
                 if (!supported) {
                     Text(
                         stringResource(R.string.servers_unsupported),
@@ -215,17 +228,14 @@ fun ServerRow(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
+            Column(Modifier.width(88.dp), horizontalAlignment = Alignment.End) {
                 LatencyChip(shown, stale, animate = live != null)
                 Spacer(Modifier.height(3.dp))
-                if (selected) {
-                    Icon(
-                        Icons.Rounded.CheckCircle,
-                        contentDescription = stringResource(R.string.servers_selected),
-                        tint = scheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (selected) {
+                        Icon(Icons.Rounded.CheckCircle, stringResource(R.string.servers_selected),
+                            Modifier.padding(end = 4.dp).size(16.dp), tint = scheme.primary)
+                    }
                     val (label, home) = groupLabel(server.role)
                     Text(
                         label,
@@ -233,6 +243,16 @@ fun ServerRow(
                         fontWeight = FontWeight.Bold,
                         color = groupColor(home)
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (server.isFavorite) Icon(Icons.Rounded.Star, stringResource(R.string.servers_favorites),
+                        Modifier.size(16.dp), tint = scheme.primary)
+                    if (presentation.ai) Icon(Icons.Rounded.SmartToy, stringResource(R.string.servers_filter_ai),
+                        Modifier.size(16.dp), tint = scheme.primary)
+                    if (presentation.gaming) Icon(Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming),
+                        Modifier.size(16.dp), tint = scheme.tertiary)
+                    if (geminiConfirmed) Icon(Icons.Rounded.AutoAwesome, stringResource(R.string.gemini_available),
+                        Modifier.size(16.dp), tint = palette.good)
                 }
             }
         }
@@ -432,39 +452,17 @@ fun protocolBadge(server: ServerEntity): String = when (server.protocol) {
     ProtocolType.UNKNOWN -> "?"
 }
 
-/**
- * "VLESS · Reality · XHTTP": what a row inside a country card says under the name.
- * An OpenFlux server names its carriers: "OpenFlux · Yandex Docs + direct".
- */
+/** OpenFlux carrier names are translated in the app's current language. */
 @Composable
-fun transportLabel(server: ServerEntity): String {
+fun transportLabel(server: ServerEntity, presentation: ServerPresentation = ServerNames.display(server)): String {
     if (server.protocol == ProtocolType.OPENFLUX) {
         val context = LocalContext.current
         LocalConfiguration.current
-        val carriers = server.network.split('+').filter { it.isNotBlank() }
+        val carriers = server.network.lowercase().split('+').filter { it == "direct" || it in OpenFluxLink.SERVICE_CARRIERS }
             .joinToString(" + ") { OpenFluxLink.carrierName(context, it) }
         return listOf(server.protocol.label, carriers).filter { it.isNotBlank() }.joinToString(" · ")
     }
-    if (server.protocol == ProtocolType.AMNEZIAWG) {
-        // network holds the generation read from the .conf: awg3, awg2, awg1.5, awg1, wg.
-        return AmneziaConfigs.generationLabel(server.network)
-    }
-    val transport = when (server.network.lowercase()) {
-        "ws" -> "WS"
-        "grpc" -> "gRPC"
-        "xhttp", "splithttp" -> "XHTTP"
-        "httpupgrade" -> "HTTPUpgrade"
-        "kcp", "mkcp" -> "mKCP"
-        else -> ""
-    }
-    val security = when (server.security.lowercase()) {
-        "reality" -> "Reality"
-        "tls" -> "TLS"
-        else -> ""
-    }
-    return listOf(server.protocol.label, security, transport)
-        .filter { it.isNotBlank() }
-        .joinToString(" · ")
+    return presentation.details
 }
 
 @Composable

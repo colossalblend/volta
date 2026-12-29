@@ -11,4 +11,6 @@
     <string name="network_open_settings">设置</string>
     <string name="network_connect_airplane">没有网络：飞行模式已开启。VPN 无法使用</string>
     <string name="network_connect_none">没有网络 — VPN 无法连接</string>
+    <string name="network_captive_title">需要登录网络</string>
+    <string name="network_captive_text">请在 Android 设置中登录此网络，然后重新尝试连接 VPN。</string>
 </resources>

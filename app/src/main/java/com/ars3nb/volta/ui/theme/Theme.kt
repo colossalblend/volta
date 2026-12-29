@@ -268,7 +268,10 @@ fun VoltaTheme(
         )
     }
 
-    CompositionLocalProvider(LocalVoltaPalette provides palette) {
+    CompositionLocalProvider(
+        LocalVoltaPalette provides palette,
+        LocalWindowMotionScale provides rememberWindowMotionScale()
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = VoltaTypography,

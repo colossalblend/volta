@@ -35,18 +35,36 @@ class SubscriptionScopeTest {
     }
 
     @Test
-    fun noLimitIsTheWholeLibrary() {
-        assertEquals(library, SubscriptionScope.pool(library, null, BalancerScope.ALL))
+    fun noLimitIncludesEveryIndividualNodeAndNoProviderBalancer() {
+        for (scope in listOf(null) + BalancerScope.entries) {
+            assertEquals(listOf(1L, 2L, 3L, 4L, 5L), SubscriptionScope.pool(library, null, scope).map { it.id })
+        }
     }
 
     @Test
-    fun aSubscriptionWithNothingForTheGroupDoesNotLeaveTheTunnelWithNothing() {
-        // Auto LTE limited to a subscription without LTE servers: the whole library.
-        assertEquals(library, SubscriptionScope.pool(library, 20, BalancerScope.BYPASS))
-        // Only provider balancers, which no auto group uses: the same.
-        assertEquals(library, SubscriptionScope.pool(library, 30, BalancerScope.ALL))
-        // Emptied by a refresh: the same.
-        assertEquals(library, SubscriptionScope.pool(library, 99, BalancerScope.ALL))
+    fun anEmptyGroupOrRefreshCannotWidenAnActiveLimit() {
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 20, BalancerScope.BYPASS))
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 99, BalancerScope.ALL))
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 99, null))
+        val lteOnly = library.filterNot { it.id == 1L }
+        assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(lteOnly, 10, BalancerScope.NORMAL))
+    }
+
+    @Test
+    fun anAutoOnlySubscriptionNeverSelectsAnotherSubscriptionOrItsOwnBalancer() {
+        for (scope in listOf(null) + BalancerScope.entries) {
+            assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(library, 30, scope))
+            assertEquals(emptyList<ServerEntity>(), SubscriptionScope.pool(listOf(library.last()), null, scope))
+        }
+    }
+
+    @Test
+    fun aMixedSubscriptionKeepsItsIndividualNodesWithoutChangingTheManualLibrary() {
+        val mixed = library + server(7, sub = 10, role = ServerRole.AUTO)
+        for (scope in listOf(null) + BalancerScope.entries) {
+            assertEquals(listOf(1L, 2L), SubscriptionScope.pool(mixed, 10, scope).map { it.id })
+        }
+        assertEquals(listOf(6L, 7L), mixed.filter { it.role == ServerRole.AUTO }.map { it.id })
     }
 
     @Test

@@ -3,10 +3,14 @@ package com.ars3nb.volta.data.db
 import android.app.Application
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ars3nb.volta.data.model.ServerEntity
+import com.ars3nb.volta.data.model.ServerRole
+import com.ars3nb.volta.data.model.SubscriptionEntity
 import com.ars3nb.volta.data.model.TrafficDayEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
@@ -22,6 +26,29 @@ import org.robolectric.annotation.Config
 class VoltaDatabaseTest {
 
     private val context: Application = RuntimeEnvironment.getApplication()
+
+    @Test
+    fun replacementNeverPicksAProviderBalancerButKeepsAnExplicitSelection(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, VoltaDatabase::class.java).build()
+        try {
+            val sub = db.subscriptionDao().insert(SubscriptionEntity(name = "Fixture", url = "https://example.invalid"))
+            val dao = db.serverDao()
+            val removed = ServerEntity(id = 1, subscriptionId = sub, remark = "Old", address = "old.invalid",
+                port = 443, isSelected = true)
+            val auto = removed.copy(id = 2, remark = "Auto", role = ServerRole.AUTO, isSelected = false)
+            val home = removed.copy(id = 3, remark = "Home", sortOrder = 1, isSelected = false)
+            dao.insert(removed)
+            dao.replaceSubscription(sub, listOf(auto, home))
+            assertEquals(home.id, dao.getSelected()?.id)
+            dao.replaceSubscription(sub, listOf(auto))
+            assertNull(dao.getSelected())
+            dao.selectServer(auto.id)
+            dao.replaceSubscription(sub, listOf(auto.copy(isSelected = true), home))
+            assertEquals(auto.id, dao.getSelected()?.id)
+        } finally {
+            db.close()
+        }
+    }
 
     @Test
     fun migrationsRunInOneUnbrokenChain() {

@@ -2,77 +2,138 @@ package com.ars3nb.volta.core.vpn
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.IpPrefix
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import android.net.RouteInfo
+import android.os.Build
+import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
+import java.net.InetAddress
 
 /**
- * Watches the *physical* network under the tunnel (VPN networks are filtered out) and
- * reports when the phone moves between Wi-Fi, mobile data and ethernet.
- *
- * Moving from home Wi-Fi to LTE is exactly when the right server group changes, so
- * "Auto Home+LTE" re-probes and re-picks on this signal instead of waiting for the
- * watchdog to notice a dead exit a minute later.
+ * Volta is excluded from its VPN. Follow Android's default for this UID, including
+ * handovers between two networks with the same transport. No active probes here.
  */
 class NetworkWatcher(
-    context: Context,
+    private val context: Context,
     private val scope: CoroutineScope,
     private val onUnderlyingChanged: suspend (kind: String) -> Unit
 ) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
-    private val networks = ConcurrentHashMap<Network, String>()
-    private var lastKind: String? = null
-    private var pending: Job? = null
+    private data class Link(
+        val device: String?,
+        val routes: Set<RouteInfo>,
+        val dns: Set<InetAddress>,
+        val privateDns: Boolean,
+        val nat64: IpPrefix?
+    )
 
-    private val callback = object : ConnectivityManager.NetworkCallback() {
+    private data class Path(val network: Network, val kind: String, val validated: Boolean, val link: Link?)
+
+    fun start() = start {}
+
+    internal fun start(onInvalidated: () -> Unit) {
+        val manager = cm ?: return
+        val callback = DefaultCallback(onInvalidated)
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+        } catch (_: RuntimeException) {
+            return // The periodic guard remains available if registration is refused.
+        }
+        scope.coroutineContext[Job]?.invokeOnCompletion {
+            runCatching { manager.unregisterNetworkCallback(callback) }
+        }
+    }
+
+    // These fields are confined to ConnectivityManager's serial callback thread.
+    private inner class DefaultCallback(private val onInvalidated: () -> Unit) : ConnectivityManager.NetworkCallback() {
+        private val startedAt = SystemClock.elapsedRealtime()
+        private var selected: Network? = null
+        private var caps: NetworkCapabilities? = null
+        private var properties: LinkProperties? = null
+        private var initialized = false
+        private var previous: Path? = null
+        private var pending: Job? = null
+
+        override fun onAvailable(network: Network) {
+            if (selected == network) return
+            selected = network
+            caps = null
+            properties = null
+            // Wait for the ordered capability/link callbacks, never query Android here.
+        }
+
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            networks[network] = kindOf(caps)
-            schedule()
+            if (network != selected || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+            this.caps = caps
+            update(network, caps)
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            if (network != selected) return
+            properties = linkProperties
+            caps?.let { update(network, it) }
         }
 
         override fun onLost(network: Network) {
-            networks.remove(network)
-            schedule()
+            if (network != selected) return
+            selected = null
+            if (caps != null) changed(null)
+            caps = null
+            properties = null
         }
-    }
 
-    fun start() {
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
-        runCatching { cm?.registerNetworkCallback(request, callback) }
-    }
-
-    /** Waits for the hand-over to settle: Wi-Fi and LTE overlap for a few seconds. */
-    @Synchronized
-    private fun schedule() {
-        pending?.cancel()
-        pending = scope.launch {
-            delay(SETTLE_MS)
-            val kind = current()
-            val previous = lastKind
-            lastKind = kind
-            if (previous != null && kind != previous && kind != "none") {
-                runCatching { onUnderlyingChanged(kind) }
+        private fun update(network: Network, caps: NetworkCapabilities) {
+            if (DeviceState.classify(caps, properties) != DeviceState.Underlying.OK) {
+                changed(null)
+                return
             }
+            val link = properties?.let {
+                Link(
+                    it.interfaceName,
+                    it.routes.filter { route -> route.isDefaultRoute }.toSet(),
+                    it.dnsServers.toSet(),
+                    Build.VERSION.SDK_INT >= 28 && it.isPrivateDnsActive,
+                    if (Build.VERSION.SDK_INT >= 30) it.nat64Prefix else null
+                )
+            } ?: previous?.takeIf { it.network == network }?.link
+            changed(Path(network, kindOf(caps), caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED), link))
         }
-    }
 
-    /** Wi-Fi wins over cellular when both are up, as Android itself routes. */
-    private fun current(): String {
-        val kinds = networks.values.toSet()
-        return when {
-            "ethernet" in kinds -> "ethernet"
-            "wifi" in kinds -> "wifi"
-            "cellular" in kinds -> "cellular"
-            kinds.isEmpty() -> "none"
-            else -> kinds.first()
+        private fun changed(path: Path?) {
+            val old = previous
+            previous = path
+            if (!initialized) {
+                initialized = true
+                // An offline start gets no initial callback. A later arrival must wake recovery.
+                if (SystemClock.elapsedRealtime() - startedAt < SETTLE_MS) return
+            }
+            if (old == path) return
+            // The first link callback completes onAvailable's snapshot.
+            if (old != null && path != null && old.link == null && old.copy(link = path.link) == path) return
+            pending?.cancel()
+            onInvalidated()
+            if (path == null) return
+            pending = scope.launch {
+                delay(SETTLE_MS)
+                try {
+                    if (cm?.activeNetwork != path.network) return@launch
+                    if (DeviceState.underlying(context) != DeviceState.Underlying.OK) return@launch
+                    ensureActive()
+                    onUnderlyingChanged(path.kind)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A failed refresh must not stop future callbacks or the application.
+                }
+            }
         }
     }
 

@@ -11,4 +11,6 @@
     <string name="network_open_settings">Sozlamalar</string>
     <string name="network_connect_airplane">Internet yoʻq: parvoz rejimi yoqilgan. VPN ishlamaydi</string>
     <string name="network_connect_none">Internet yoʻq — VPN ulana olmaydi</string>
+    <string name="network_captive_title">Tarmoqqa kirish kerak</string>
+    <string name="network_captive_text">Android sozlamalarida shu tarmoqqa kiring va VPNga qayta ulanishga urinib koʻring.</string>
 </resources>

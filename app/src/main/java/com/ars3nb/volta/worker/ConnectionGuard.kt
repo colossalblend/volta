@@ -1,91 +1,118 @@
 package com.ars3nb.volta.worker
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import com.ars3nb.volta.core.balancer.GuardPolicy
 import com.ars3nb.volta.core.vpn.DeviceState
 import com.ars3nb.volta.core.vpn.ScreenState
 import com.ars3nb.volta.core.vpn.VoltaVpnService
 import com.ars3nb.volta.data.model.VpnConnectionState
 import com.ars3nb.volta.data.repository.VoltaRepository
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/**
- * The background check while the VPN is on and the screen is on.
- *
- * Every two minutes (four on a low battery) the server in use is pinged directly and,
- * in Home+LTE with LTE servers present, the sites are asked what this network lets
- * through (see [VoltaRepository.guardCheck]): a dead, silent or clearly slow node is
- * replaced, and the group is only measured when that calls for it. With the screen off
- * nothing runs at all, and a check that fell due meanwhile runs the moment the screen
- * comes back on.
- */
+// connectedSince is an identity only: wall-clock changes must not affect deadlines.
+internal data class GuardExit(val id: Long, val connectedSince: Long)
+
+internal suspend fun Flow<Pair<GuardExit?, Boolean>>.watchGuard(
+    now: () -> Long,
+    watch: suspend (GuardExit, GuardPolicy.Schedule) -> Unit
+) {
+    var previous: GuardExit? = null
+    var schedule: GuardPolicy.Schedule? = null
+    distinctUntilChanged().collectLatest { (exit, screenOn) ->
+        if (previous != exit) {
+            previous = exit
+            schedule = exit?.let { GuardPolicy.Schedule(now()) }
+        }
+        val timer = schedule ?: return@collectLatest
+        if (!screenOn) timer.pause() else if (exit != null) watch(exit, timer)
+    }
+}
+
+/** Rare maintenance only. Route events use onNetworkChanged; stalls belong to the service. */
 class ConnectionGuard(
     private val scope: CoroutineScope,
     private val repository: VoltaRepository
 ) {
-    private val checking = AtomicBoolean(false)
-
-    @Volatile
-    private var lastCheck = 0L
-
-    @Volatile
-    private var lastFull = 0L
-
-    private lateinit var appContext: Context
+    private val started = AtomicBoolean(false)
 
     fun start(context: Context) {
-        appContext = context.applicationContext
-        ScreenState.start(context)
+        if (!started.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        ScreenState.start(app)
         scope.launch {
-            combine(VoltaVpnService.state, ScreenState.on) { state, screenOn ->
-                state == VpnConnectionState.CONNECTED && screenOn
+            val exit = combine(
+                repository.vpnState, repository.liveServerId, repository.connectedSince,
+                repository.autoPicking, repository.switching
+            ) { state, id, since, picking, switching ->
+                if (state == VpnConnectionState.CONNECTED && id > 0 && since > 0 && !picking && switching == null)
+                    GuardExit(id, since) else null
             }
-                .distinctUntilChanged()
-                .collectLatest { active -> if (active) watch() }
+            combine(exit, ScreenState.on) { live, on -> live to on }
+                .watchGuard(SystemClock::elapsedRealtime) { live, schedule -> watch(app, live, schedule) }
         }
     }
 
-    private suspend fun watch() {
-        while (true) {
-            // Counted from the last check or the connect, whichever is later: a fresh
-            // tunnel was just checked by the service, an overdue check runs right away.
-            val since = maxOf(lastCheck, VoltaVpnService.connectedSince.value)
-            // Two minutes; four on Android's battery saver or a low battery.
-            val power = DeviceState.power(appContext)
-            val every = GuardPolicy.interval(power.powerSave, power.batteryLow, power.charging)
-            delay((every - (System.currentTimeMillis() - since)).coerceAtLeast(0))
+    private fun current(exit: GuardExit) = ScreenState.on.value && repository.isConnected() &&
+        repository.liveServerId.value == exit.id && repository.connectedSince.value == exit.connectedSince &&
+        !repository.autoPicking.value && repository.switching.value == null
 
-            val now = System.currentTimeMillis()
-            lastCheck = now
-            // Clash url-test on top: now and then the whole group is compared again, and
-            // a clearly faster node takes over. Hysteresis keeps that from flapping.
-            val fullEvery = if (repository.batterySaver.first()) FULL_SAVER_MS else FULL_EVERY_MS
-            val full = repository.autoRecheck.first() &&
-                now - maxOf(lastFull, VoltaVpnService.connectedSince.value) >= fullEvery
+    private suspend fun watch(app: Context, exit: GuardExit, schedule: GuardPolicy.Schedule) {
+        while (current(exit)) {
+            currentCoroutineContext().ensureActive()
+            val power = DeviceState.power(app)
+            val interval = GuardPolicy.interval(power.powerSave, power.batteryLow, power.charging)
+            val wait = schedule.waitMs(SystemClock.elapsedRealtime(), interval)
+            if (wait > 0) {
+                delay(wait)
+                continue // re-read power and session after sleeping
+            }
+            if (DeviceState.underlying(app) != DeviceState.Underlying.OK) {
+                schedule.offline(SystemClock.elapsedRealtime())
+                continue
+            }
 
-            if (!checking.compareAndSet(false, true)) continue
-            if (full) lastFull = now
-            // Own job: a server switch reconnects, which restarts this loop.
-            scope.launch {
-                try {
-                    runCatching { repository.guardCheck(full) }
-                } finally {
-                    checking.set(false)
+            var full = false
+            // A route change may cancel just the repository operation. Keep the timer alive;
+            // cancelling this screen/session still cancels and joins its child.
+            coroutineScope {
+                launch {
+                    try {
+                        val compare = GuardPolicy.fullAllowed(power.batteryLow || power.powerSave, power.charging) &&
+                            schedule.fullDue(SystemClock.elapsedRealtime(), repository.batterySaver.first()) &&
+                            repository.autoRecheck.first()
+                        val traffic = repository.traffic.value
+                        currentCoroutineContext().ensureActive()
+                        val defer = GuardPolicy.defer(
+                            VoltaVpnService.tunnelCheckInProgress, traffic.uplinkSpeed, traffic.downlinkSpeed
+                        )
+                        if (defer || !current(exit)) return@launch
+                        // Rate-limit even a check interrupted by another screen-off broadcast.
+                        schedule.checked(SystemClock.elapsedRealtime(), full = false)
+                        repository.guardCheck(full = compare)
+                        full = compare
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("ConnectionGuard", "Background check skipped: ${e.javaClass.simpleName}")
+                    }
                 }
             }
+            currentCoroutineContext().ensureActive()
+            if (current(exit)) schedule.checked(SystemClock.elapsedRealtime(), full)
         }
-    }
-
-    private companion object {
-        val FULL_EVERY_MS = TimeUnit.MINUTES.toMillis(15)
-        val FULL_SAVER_MS = TimeUnit.MINUTES.toMillis(30)
     }
 }

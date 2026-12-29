@@ -1,7 +1,13 @@
 package com.ars3nb.volta.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
 import androidx.annotation.StringRes
+import androidx.room.withTransaction
+import com.ars3nb.volta.core.gemini.GeminiAccess
+import com.ars3nb.volta.core.gemini.GeminiChecks
 import com.ars3nb.volta.R
 import com.ars3nb.volta.core.HwidProvider
 import com.ars3nb.volta.core.balancer.AutoBalancer
@@ -27,8 +33,10 @@ import com.ars3nb.volta.core.routing.RoutingResolver
 import com.ars3nb.volta.core.server.ServerClassifier
 import com.ars3nb.volta.core.vpn.CertPins
 import com.ars3nb.volta.core.vpn.ConfigBuilder
+import com.ars3nb.volta.core.vpn.DeviceState
 import com.ars3nb.volta.core.vpn.SwitchOrigin
 import com.ars3nb.volta.core.vpn.VoltaVpnService
+import com.ars3nb.volta.core.vpn.probeThroughTunnel
 import com.ars3nb.volta.data.db.VoltaDatabase
 import com.ars3nb.volta.data.model.AdBlockMode
 import com.ars3nb.volta.data.model.BalancerScope
@@ -47,7 +55,6 @@ import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.ServerPool
 import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.ServersView
-import com.ars3nb.volta.data.model.SiteCategory
 import com.ars3nb.volta.data.model.SiteProbeResult
 import com.ars3nb.volta.data.model.SubscriptionEntity
 import com.ars3nb.volta.data.model.TrafficDayEntity
@@ -56,19 +63,24 @@ import com.ars3nb.volta.data.model.matches
 import com.ars3nb.volta.data.prefs.AppPreferences
 import com.ars3nb.volta.data.prefs.DesignTheme
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,13 +88,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -90,6 +102,48 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+
+internal data class RepositoryRoute(val generation: Long, val key: String?)
+
+internal fun RepositoryStamp.subscriptionProxy(current: RepositoryStamp, ready: Boolean): Proxy? = when {
+    !ready || this != current || route.key == null -> null
+    state == VpnConnectionState.CONNECTED && liveId > 0 && since > 0 ->
+        Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", ConfigBuilder.EXIT_CHECK_PORT))
+    // The service retains the last server id after disconnect.
+    state == VpnConnectionState.DISCONNECTED && since == 0L -> Proxy.NO_PROXY
+    else -> null
+}
+
+internal fun RepositoryStamp.canCompareDirect(busy: Boolean, unrestricted: Boolean) =
+    state == VpnConnectionState.DISCONNECTED && since == 0L && route.key != null && !busy && unrestricted
+
+internal data class RepositoryStamp(
+    val attempt: Long,
+    val route: RepositoryRoute,
+    val state: VpnConnectionState,
+    val liveId: Long,
+    val since: Long
+) {
+    fun permits(current: RepositoryStamp, active: Boolean, online: Boolean): Boolean =
+        active && online && route.key != null && this == current && state != VpnConnectionState.DISCONNECTING
+}
+
+internal data class RepositoryMemo(val route: RepositoryRoute, val outcome: NetworkProbe.Outcome) {
+    fun read(current: RepositoryRoute, now: Long, maxAgeMs: Long): NetworkProbe.Outcome? {
+        val at = outcome.measuredAtElapsedMs
+        return outcome.takeIf {
+            route.key != null && route == current && it.hasAnyNetwork && at >= 0 && now - at in 0L until maxAgeMs
+        }
+    }
+}
+
+/** Reserve places for both groups even when the previous network strongly favoured one. */
+internal fun recoveryCandidates(servers: List<ServerEntity>, failed: Set<Long>): List<ServerEntity> {
+    val available = AutoBalancer.poolFor(servers, BalancerScope.ALL)
+        .filter { it.id !in failed && ConfigBuilder.canDial(it) }.sortedBy { it.score }
+    val (home, lte) = available.partition { it.role == ServerRole.NORMAL }
+    return (home.take(2) + lte.take(2) + available).distinctBy { it.id }.take(4)
+}
 
 class VoltaRepository(private val context: Context) {
 
@@ -103,6 +157,9 @@ class VoltaRepository(private val context: Context) {
     private val serverDao = db.serverDao()
     private val routingDao = db.routingDao()
     private val geoData = GeoDataManager(context.filesDir)
+    private val geoRequests = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+    private val verifiedGemini = MutableStateFlow<RepositoryStamp?>(null)
+    @Volatile private var awaitingTunnelStart = false
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -110,16 +167,18 @@ class VoltaRepository(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    /**
-     * The same client routed through the running tunnel's HTTP inbound. When the local
-     * network blocks a provider's panel (typical on a whitelisted LTE), Happ and Hiddify
-     * retry the subscription through the VPN; so do we.
-     */
-    private val tunnelHttp: OkHttpClient by lazy {
-        http.newBuilder()
-            .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", LOCAL_HTTP_PORT)))
-            .build()
-    }
+    private fun subscriptionClient(proxy: Proxy, current: () -> Boolean) = http.newBuilder()
+        .proxy(proxy)
+        .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .retryOnConnectionFailure(false)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val origin = chain.call().request().url
+            if (!current() || request.url.host != origin.host || request.url.port != origin.port ||
+                request.url.scheme != origin.scheme) throw IOException("Subscription route changed")
+            chain.proceed(request)
+        }.build()
 
     /** Serialises connect requests from the button, the tiles, boot and Always-on. */
     private val connectMutex = kotlinx.coroutines.sync.Mutex()
@@ -164,29 +223,39 @@ class VoltaRepository(private val context: Context) {
     val autoRecheck = prefs.autoRecheck
     val hideBalancers = prefs.hideBalancers
     val simpleMode = prefs.simpleMode
-    val lastRegime = prefs.networkRegime
+    private val currentRegime = MutableStateFlow(NetworkRegime.UNKNOWN.name)
+    val lastRegime: Flow<String> = currentRegime.asStateFlow()
 
     /**
      * Whether any LTE server is there to switch to. Without one, "Auto LTE" and
      * "Auto Home+LTE" run as Home (see [GuardPolicy.effectiveMode]) and no site is probed.
      */
-    val hasLteServers: Flow<Boolean> = servers.map(GuardPolicy::hasLte).distinctUntilChanged()
+    val hasLteServers: Flow<Boolean> = servers.map { list ->
+        GuardPolicy.hasLte(list.filter(ServerClassifier::isAutoCandidate))
+    }.distinctUntilChanged()
 
-    /**
-     * The stored mode, corrected for a library without LTE servers: those of the
-     * subscription the auto pick is limited to, when it is ([autoLimit]).
-     */
-    private suspend fun effectiveMode(): ConnectMode {
-        val mode = prefs.connectMode.first()
-        val servers = SubscriptionScope.pool(serverDao.getAll(), autoLimit(mode), scope = null)
-        return GuardPolicy.effectiveMode(mode, GuardPolicy.hasLte(servers))
+    /** A missing group must never widen a user-specified subscription. */
+    private data class Policy(val mode: ConnectMode, val limit: Long?, val simple: Boolean) {
+        fun allows(server: ServerEntity, scope: BalancerScope? = mode.scope): Boolean =
+            ServerClassifier.isAutoCandidate(server) && (limit == null || server.subscriptionId == limit) &&
+                when (scope) {
+                    BalancerScope.NORMAL -> server.role == ServerRole.NORMAL
+                    BalancerScope.BYPASS -> server.role == ServerRole.BYPASS_WHITELIST
+                    else -> true
+                }
+    }
+
+    private suspend fun policy(): Policy {
+        val simple = prefs.simpleMode.first()
+        val mode = if (simple) ConnectMode.AUTO_HOME_LTE else prefs.connectMode.first()
+        return Policy(mode, autoLimit(mode), simple)
     }
 
     val autoBySubscription = prefs.autoBySubscription
     val autoSubscription = prefs.autoSubscription
 
-    suspend fun setAutoBySubscription(v: Boolean) = prefs.setAutoBySubscription(v)
-    suspend fun setAutoSubscription(id: Long) = prefs.setAutoSubscription(id)
+    suspend fun setAutoBySubscription(v: Boolean) = changeSelection { prefs.setAutoBySubscription(v) }
+    suspend fun setAutoSubscription(id: Long) = changeSelection { prefs.setAutoSubscription(id) }
 
     /** The server list as it was left: filters, order, search, open countries. */
     val serversView: Flow<ServersView> = prefs.serversView
@@ -203,10 +272,6 @@ class VoltaRepository(private val context: Context) {
         simpleMode = prefs.simpleMode.first(),
         subscriptionIds = subDao.getAll().map { it.id }
     )
-
-    /** What an auto pick for [scope] may choose from. */
-    private suspend fun autoPool(servers: List<ServerEntity>, scope: BalancerScope?): List<ServerEntity> =
-        SubscriptionScope.pool(servers, autoLimit(), scope)
 
     private val _autoPicking = MutableStateFlow(false)
 
@@ -227,11 +292,21 @@ class VoltaRepository(private val context: Context) {
         // Always-on VPN and sticky restarts reconnect in the user's current mode.
         VoltaVpnService.autoStartProvider = { modeName ->
             modeName?.let { name -> runCatching { ConnectMode.valueOf(name) }.getOrNull() }
-                ?.let { prefs.setConnectMode(it) }
+                ?.let { setConnectMode(it) }
             connectWithMode()
         }
         // A node that passed the post-connect check is remembered for its group.
-        VoltaVpnService.healthyListener = { id -> rememberHealthy(id) }
+        VoltaVpnService.healthyListener = { id ->
+            val checked = stamp()
+            if (checked.state == VpnConnectionState.CONNECTED && checked.liveId == id && checked.since > 0) {
+                verifiedGemini.value = checked
+            }
+            try {
+                rememberHealthy(id)
+            } finally {
+                if (checked == stamp()) geminiRevision.update { it + 1 }
+            }
+        }
         // A node picked by hand that didn't carry traffic: back to the one before it.
         VoltaVpnService.revertProvider = { failedId, backId -> planForRevert(failedId, backId) }
     }
@@ -264,7 +339,7 @@ class VoltaRepository(private val context: Context) {
                 group.forEach { server ->
                     if (server.roleManual || server.roleFromProvider) return@forEach
                     val role = ServerClassifier.autoRole(server, explicit)
-                    if (role != server.role) serverDao.updateAutoRole(server.id, role)
+                    if (role != server.role) changeSelection { serverDao.updateAutoRole(server.id, role) }
                 }
             }
         }
@@ -359,15 +434,26 @@ class VoltaRepository(private val context: Context) {
         id
     }
 
-    suspend fun refreshSubscription(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun refreshSubscription(id: Long) = refreshSubscription(id, stamp())
+
+    private suspend fun refreshSubscription(id: Long, start: RepositoryStamp) = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()[Job]
+        val token = Any()
+        geoRequests[id] = token
         val sub = subDao.getById(id) ?: return@withContext
+        fun current() = job?.isActive == true && geoRequests[id] === token && start == stamp() &&
+            idleForGemini() && online() && when (start.state) {
+                VpnConnectionState.DISCONNECTED -> unrestrictedNetwork()
+                VpnConnectionState.CONNECTED -> !stopping
+                else -> false
+            } && start == stamp()
         val fetched = try {
-            fetchSubscriptionResilient(sub.url, sub.userAgent)
-        } catch (e: Exception) {
-            // A hidden link must not leak through an error text ("…host sub.example…").
-            // Volta's own texts carry no address.
-            if (sub.urlHidden && e !is UiTextException) throw IllegalStateException(concealAddress(e.message, sub.url))
+            fetchSubscription(sub.url, sub.userAgent, sub.hwidEnabled, start, ::current)
+        } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            if (e is UiTextException) throw e
+            fail(R.string.home_err_subscription_download)
         }
         val body = fetched.body
         val parsed = ConfigParser.parseSubscriptionBody(body, subscriptionId = id)
@@ -377,21 +463,8 @@ class VoltaRepository(private val context: Context) {
             parsed.servers.firstOrNull()?.remark?.takeIf { it.isNotBlank() }
         }.orEmpty().ifBlank { sub.name }
 
-        val servers = ServerClassifier.mergeProviderUpdate(
-            previous = serverDao.getBySubscription(id),
-            incoming = parsed.servers,
-            subscriptionId = id,
-            serverTypes = sub.serverTypes
-        )
-        if (servers.isEmpty()) {
+        if (parsed.servers.isEmpty()) {
             fail(if (parsed.skipped.isNotEmpty()) R.string.home_err_only_unsupported else R.string.home_err_no_servers_in_subscription)
-        }
-        serverDao.replaceSubscription(id, servers)
-
-        if (serverDao.getSelected() == null) {
-            val fresh = serverDao.getBySubscription(id)
-            (fresh.firstOrNull { it.role != ServerRole.AUTO } ?: fresh.firstOrNull())
-                ?.let { serverDao.selectServer(it.id) }
         }
 
         // Routing shipped by the provider (routing header, happ://, Happ JSON).
@@ -416,9 +489,13 @@ class VoltaRepository(private val context: Context) {
             else -> parsed.routingJson
         }
 
+        if (subDao.getById(id) != sub || geoRequests[id] !== token) return@withContext
+        if (fetched.remote && !current()) throw CancellationException("Subscription route changed")
         var boundProfileId = sub.routingProfileId
         if (routing != null && routing.rules.isNotEmpty()) {
-            val profileId = applySubscriptionRouting(id, displayName, routing)
+            val profileId = applySubscriptionRouting(id, displayName, routing, token, start) {
+                !fetched.remote || current()
+            } ?: return@withContext
             // Auto-bind only when the user has not chosen something else for this
             // subscription; an explicit choice is never overwritten by a refresh.
             if (boundProfileId == 0L) boundProfileId = profileId
@@ -430,23 +507,40 @@ class VoltaRepository(private val context: Context) {
             geoData.delete(id)
         }
 
-        subDao.update(
-            sub.copy(
-                name = displayName,
-                lastUpdated = System.currentTimeMillis(),
-                rawBody = "",
-                expireAt = parsed.expireAt,
-                trafficUsed = parsed.trafficUsed,
-                trafficTotal = parsed.trafficTotal,
-                announce = parsed.announce,
-                supportUrl = parsed.supportUrl,
-                profileWebPageUrl = parsed.webPageUrl,
-                providerRoutingJson = providerRoutingJson,
-                updateIntervalHours = parsed.updateIntervalHours,
-                routingProfileId = boundProfileId
-            )
-        )
-
+        // Merge against the latest selection, not the one before the HTTP request.
+        if (fetched.remote && !current()) throw CancellationException("Subscription route changed")
+        changeSelection {
+            val rules = policy()
+            db.withTransaction {
+                if (subDao.getById(id)?.url != sub.url || geoRequests[id] !== token) return@withTransaction
+                val old = serverDao.getSelected()
+                val incoming = ServerClassifier.mergeProviderUpdate(
+                    serverDao.getBySubscription(id), parsed.servers, id, sub.serverTypes
+                )
+                serverDao.replaceSubscription(id, incoming)
+                val selected = serverDao.getSelected()
+                val manual = rules.mode == ConnectMode.MANUAL && old != null && old.id == selected?.id &&
+                    !ServerClassifier.isAutoCandidate(old)
+                if (selected == null || (selected.subscriptionId == id && !manual && !rules.allows(selected))) {
+                    serverDao.clearSelection()
+                    replacementFor(old, rules)?.let { serverDao.selectServer(it.id) }
+                }
+                subDao.update(sub.copy(
+                    name = displayName,
+                    lastUpdated = System.currentTimeMillis(),
+                    rawBody = "",
+                    expireAt = parsed.expireAt,
+                    trafficUsed = parsed.trafficUsed,
+                    trafficTotal = parsed.trafficTotal,
+                    announce = parsed.announce,
+                    supportUrl = parsed.supportUrl,
+                    profileWebPageUrl = parsed.webPageUrl,
+                    providerRoutingJson = providerRoutingJson,
+                    updateIntervalHours = parsed.updateIntervalHours,
+                    routingProfileId = boundProfileId
+                ))
+            }
+        }
         reconcileTunnel()
     }
 
@@ -458,11 +552,23 @@ class VoltaRepository(private val context: Context) {
     private suspend fun applySubscriptionRouting(
         subscriptionId: Long,
         displayName: String,
-        routing: HappRoutingParser.ParsedRouting
-    ): Long {
+        routing: HappRoutingParser.ParsedRouting,
+        token: Any,
+        start: RepositoryStamp,
+        subscriptionCurrent: () -> Boolean
+    ): Long? {
         // Name and description are stored with the set, in the language it was made in.
         val profileName = routing.name.ifBlank { context.getString(R.string.home_routing_rules_name, displayName) }
         val existing = routingDao.getBySubscription(subscriptionId)
+        val job = currentCoroutineContext()[Job]
+        fun current() = job?.isActive == true && geoRequests[subscriptionId] === token && subscriptionCurrent()
+        fun routeCurrent() = current() && start == stamp() && online() && idleForGemini() &&
+            when (start.state) {
+                VpnConnectionState.CONNECTED -> verifiedGemini.value == start && !stopping
+                VpnConnectionState.DISCONNECTED -> start.since == 0L && unrestrictedNetwork()
+                else -> false
+            }
+        if (!current()) return null
 
         // A refresh replaces the provider's rules but must not erase what the user added
         // or edited on top of them — those are kept and stay first in the list.
@@ -505,20 +611,28 @@ class VoltaRepository(private val context: Context) {
                 entity.copy(geoUpdatedAt = 0)
             }
 
-            geoData.isStale(subscriptionId, entity, existing) &&
-                (geoData.download(subscriptionId, entity) ||
-                    (isConnected() && geoData.download(subscriptionId, entity, tunnelHttp))) ->
+            geoData.isStale(subscriptionId, entity, existing) && start.subscriptionProxy(stamp(), routeCurrent())?.let { proxy ->
+                geoData.download(subscriptionId, entity,
+                    client = subscriptionClient(proxy, ::routeCurrent), isCurrent = ::routeCurrent)
+            } == true ->
                 entity.copy(geoUpdatedAt = System.currentTimeMillis())
 
             else -> entity
         }
 
-        return if (existing != null) {
-            routingDao.update(withGeo)
-            existing.id
-        } else {
-            routingDao.insert(withGeo)
+        return db.withTransaction {
+            if (routingDao.getBySubscription(subscriptionId) != existing || !current()) return@withTransaction null
+            if (existing != null) {
+                routingDao.update(withGeo)
+                existing.id
+            } else routingDao.insert(withGeo)
         }
+    }
+
+    suspend fun rollback(subscriptionId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (routingDao.getBySubscription(subscriptionId) == null) return@withContext false
+        geoRequests.remove(subscriptionId)
+        geoData.rollback(subscriptionId).also { if (it) revokeGemini() }
     }
 
     /** A body made of full Xray configs (v2rayNG-style JSON subscription). */
@@ -532,14 +646,19 @@ class VoltaRepository(private val context: Context) {
     }
 
     suspend fun deleteSubscription(id: Long) = withContext(Dispatchers.IO) {
-        routingDao.getBySubscription(id)?.let { subDao.unbindRoutingProfile(it.id) }
-        serverDao.deleteBySubscription(id)
-        routingDao.deleteBySubscription(id)
-        geoData.delete(id)
-        subDao.deleteById(id)
-        if (prefs.autoSubscription.first() == id) prefs.setAutoSubscription(0)
-        if (serverDao.getSelected() == null) {
-            replacementFor(gone = null)?.let { serverDao.selectServer(it.id) }
+        geoRequests.remove(id)
+        changeSelection {
+            db.withTransaction {
+                routingDao.getBySubscription(id)?.let { subDao.unbindRoutingProfile(it.id) }
+                serverDao.deleteBySubscription(id)
+                routingDao.deleteBySubscription(id)
+                subDao.deleteById(id)
+                if (serverDao.getSelected() == null) {
+                    replacementFor(null, policy())?.let { serverDao.selectServer(it.id) }
+                }
+            }
+            geoData.delete(id)
+            if (prefs.autoSubscription.first() == id) prefs.setAutoSubscription(0)
         }
         reconcileTunnel()
     }
@@ -556,6 +675,7 @@ class VoltaRepository(private val context: Context) {
                 nameLocked = name.trim().isNotBlank(),
                 url = normalized
             )
+            geoRequests.remove(id)
             subDao.update(updated)
             if (updated.url != current.url) {
                 try {
@@ -568,13 +688,13 @@ class VoltaRepository(private val context: Context) {
         }
 
     suspend fun setSubscriptionEnabled(id: Long, enabled: Boolean) =
-        subDao.setEnabled(id, enabled)
+        changeSelection { subDao.setEnabled(id, enabled) }
 
     suspend fun refreshAllSubscriptions(): Int = withContext(Dispatchers.IO) {
         val subs = subDao.getAll().filter { it.isEnabled && it.url.startsWith("http") }
         var ok = 0
         for (sub in subs) {
-            if (runCatching { refreshSubscription(sub.id) }.isSuccess) ok++
+            if (cancellableResult { refreshSubscription(sub.id) }.isSuccess) ok++
         }
         ok
     }
@@ -582,16 +702,21 @@ class VoltaRepository(private val context: Context) {
     suspend fun importShareLink(link: String): ServerEntity? = withContext(Dispatchers.IO) {
         val parsed = ConfigParser.parseShareLink(link.trim()) ?: return@withContext null
         val server = ServerClassifier.classify(parsed)
-        val id = serverDao.insert(server)
-        if (serverDao.getSelected() == null) serverDao.selectServer(id)
+        val id = changeSelection {
+            val added = serverDao.insert(server)
+            if (serverDao.getSelected() == null && policy().allows(server)) serverDao.selectServer(added)
+            added
+        }
         server.copy(id = id)
     }
 
     suspend fun importJson(json: String): Int = withContext(Dispatchers.IO) {
         val parsed = ConfigParser.parseSubscriptionBody(json)
-        parsed.servers.map(ServerClassifier::classify).forEach { serverDao.insert(it) }
-        if (serverDao.getSelected() == null) {
-            replacementFor(gone = null)?.let { serverDao.selectServer(it.id) }
+        changeSelection {
+            serverDao.insertAll(parsed.servers.map(ServerClassifier::classify))
+            if (serverDao.getSelected() == null) {
+                replacementFor(null, policy())?.let { serverDao.selectServer(it.id) }
+            }
         }
         parsed.servers.size
     }
@@ -608,11 +733,11 @@ class VoltaRepository(private val context: Context) {
      * the taps settle ([switcher]: tapping through five servers moves the tunnel once, to
      * the last one), and the screen says "switching to …" from the first tap on.
      */
-    suspend fun selectServer(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun selectServer(id: Long): Unit = changeSelection {
+        val server = serverDao.getById(id) ?: return@changeSelection
         serverDao.selectServer(id)
         if (isConnected() && (VoltaVpnService.serverId.value != id || VoltaVpnService.switching.value != null)) {
-            val server = serverDao.getById(id)
-            _pendingSwitch.value = server?.let { SwitchTarget(it.id, OpenFluxLink.shownRemark(context, it.remark)) }
+            _pendingSwitch.value = SwitchTarget(server.id, OpenFluxLink.shownRemark(context, server.remark))
             switcher.submit(id)
         } else {
             switcher.cancel()
@@ -632,14 +757,18 @@ class VoltaRepository(private val context: Context) {
                 val liveId = VoltaVpnService.serverId.value
                 if (liveId == id && VoltaVpnService.switching.value == null) return@withLock
                 try {
-                    connectSelected(SwitchOrigin.MANUAL)
+                    val attempt = capture()
+                    if (attempt.policy.mode != ConnectMode.MANUAL || attempt.selected?.id != id) return@withLock
+                    connectSelectedLocked(attempt, SwitchOrigin.MANUAL)
                     sent = true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     val wantedName = serverDao.getById(id)?.remark.orEmpty()
                     val live = serverDao.getById(liveId)
-                    if (live != null) serverDao.selectServer(live.id)
+                    currentCoroutineContext().ensureActive()
+                    if (live != null && ServerClassifier.isAutoCandidate(live)) serverDao.selectServer(live.id)
+                    else serverDao.clearSelection()
                     _notices.tryEmit(
                         UiText.of(
                             R.string.home_switch_kept,
@@ -668,73 +797,62 @@ class VoltaRepository(private val context: Context) {
         _pendingSwitch.value?.takeIf { it.serverId == id }?.let { _pendingSwitch.compareAndSet(it, null) }
     }
 
-    /** An automatic move (the auto pick, the guard): straight away, no settling. */
-    private suspend fun moveTunnelTo(id: Long) {
-        serverDao.selectServer(id)
-        if (isConnected() && VoltaVpnService.serverId.value != id) {
-            runCatching { connectSelected(SwitchOrigin.AUTO) }
-        }
-    }
-
-    /**
-     * The node a failed manual switch goes back to: the failure is noted, [backId] is
-     * selected again and its plan built with today's settings. Null when it is gone.
-     */
+    /** A rollback is automatic, even when the failed switch was manual. */
     private suspend fun planForRevert(failedId: Long, backId: Long): VoltaVpnService.ConnectionPlan? =
-        withContext(Dispatchers.IO) {
-            serverDao.getById(failedId)?.let { failed -> persist(failed, PingResult(failed.remark, PingType.REAL_DELAY, -1, false)) }
-            serverDao.getById(backId) ?: return@withContext null
-            serverDao.selectServer(backId)
-            runCatching { buildConnectionPlan(origin = SwitchOrigin.FALLBACK) }.getOrNull()
+        serviceRecovery(failedId) { attempt ->
+            val back = serverDao.getById(backId)?.takeIf { it.id != failedId && attempt.policy.allows(it) }
+                ?: return@serviceRecovery null
+            val plan = planFor(back, SwitchOrigin.FALLBACK)
+            attempt.commit(back)
+            plan
         }
 
     /** Keeps the tunnel honest after the library changed under it. */
-    private suspend fun reconcileTunnel() {
-        if (!isConnected()) return
-        val liveId = VoltaVpnService.serverId.value
-        if (liveId == 0L) return
-        val stillThere = serverDao.getById(liveId) != null
-        if (stillThere) return
-        // The node the tunnel runs on is gone: move to the next best or shut down.
-        // Whatever the deletion already selected in its place, else the best one left.
-        val replacement = serverDao.getSelected()?.takeIf { ConfigBuilder.canDial(it) }
-            ?: replacementFor(gone = null)
-        if (replacement == null) {
-            disconnect()
-        } else {
-            serverDao.selectServer(replacement.id)
-            runCatching { connectSelected() }.onFailure { disconnect() }
+    private suspend fun reconcileTunnel() = connectMutex.withLock {
+        if (!isConnected() || liveServerId.value == 0L || stopping) return@withLock
+        val live = serverDao.getById(liveServerId.value)
+        if (live != null && (policy().mode == ConnectMode.MANUAL || ServerClassifier.isAutoCandidate(live))) {
+            return@withLock
         }
+        if (!online()) return@withLock
+        val attempt = capture()
+        cancellableResult { connectSelectedLocked(attempt, SwitchOrigin.AUTO) }.onFailure {
+            checkCurrent(attempt.stamp)
+            disconnect()
+        }
+        Unit
     }
 
     suspend fun deleteServer(id: Long) = withContext(Dispatchers.IO) {
-        val server = serverDao.getById(id) ?: return@withContext
-        serverDao.deleteById(id)
-        if (server.isSelected) {
-            replacementFor(server)?.let { serverDao.selectServer(it.id) }
+        changeSelection {
+            val rules = policy()
+            db.withTransaction {
+                val server = serverDao.getById(id) ?: return@withTransaction
+                serverDao.deleteById(id)
+                if (server.isSelected) replacementFor(server, rules)?.let { serverDao.selectServer(it.id) }
+            }
         }
         reconcileTunnel()
     }
 
-    /**
-     * Who takes over when the selected server disappears: one of the same kind, the
-     * best measured first. A provider balancer only when nothing else is left — auto
-     * modes never pick those, and whoever chose a regular node did not ask for one.
-     */
-    private suspend fun replacementFor(gone: ServerEntity?): ServerEntity? {
-        val dialable = serverDao.getAll().filter { ConfigBuilder.canDial(it) }
-        val regular = dialable.filter { it.role != ServerRole.AUTO }
-        val sameKind = regular.filter { gone != null && it.role == gone.role }
-        return sameKind.ifEmpty { regular }.ifEmpty { dialable }.minByOrNull { it.score }
+    private suspend fun replacementFor(gone: ServerEntity?, rules: Policy): ServerEntity? {
+        val regular = serverDao.getAll().filter { rules.allows(it) && ConfigBuilder.canDial(it) }
+        return regular.filter { it.role == gone?.role }.ifEmpty { regular }.minByOrNull { it.score }
     }
 
-    suspend fun updateServerRole(id: Long, role: ServerRole) = serverDao.updateRole(id, role)
+    suspend fun updateServerRole(id: Long, role: ServerRole) = changeSelection { serverDao.updateRole(id, role) }
 
     suspend fun pingServer(id: Long): PingResult = withContext(Dispatchers.IO) {
+        val start = stamp()
+        if (!online()) fail(R.string.servers_balancer_offline)
         val server = serverDao.getById(id) ?: fail(R.string.home_err_server_not_found)
         val engine = PingEngine(context, batterySaver = prefs.batterySaver.first())
         val result = engine.pingServer(server, prefs.defaultPingType.first())
-        persist(server, result)
+        db.withTransaction {
+            checkCurrent(start)
+            persist(server, result)
+            checkCurrent(start)
+        }
         result
     }
 
@@ -747,10 +865,13 @@ class VoltaRepository(private val context: Context) {
      * Checks every server of [pool]. Results land in [sweep] as they come, so the list
      * fills in row by row; the database gets them all at once at the end (one write,
      * one new list), so a list sorted by speed is re-sorted once, not with every
-     * answer, and nothing jumps under the finger. A stopped sweep keeps what it measured.
+     * answer, and nothing jumps under the finger. Cancelled sweeps are discarded.
      */
     suspend fun pingAll(type: PingType? = null, pool: ServerPool = ServerPool.ALL): Int =
         withContext(Dispatchers.IO) {
+            val start = stamp()
+            if (!online()) return@withContext 0
+            val job = currentCoroutineContext()[Job] ?: return@withContext 0
             val battery = prefs.batterySaver.first()
             val engine = PingEngine(context, batterySaver = battery, sweep = true)
             val pingType = type ?: prefs.defaultPingType.first()
@@ -758,7 +879,12 @@ class VoltaRepository(private val context: Context) {
             if (all.isEmpty()) return@withContext 0
             val byId = all.associateBy { it.id }
             val landed = java.util.concurrent.ConcurrentHashMap<Long, PingResult>()
-            _sweep.value = SweepBoard.IDLE.start(all.map { it.id })
+            publish(start) {
+                sweepJob?.cancel()
+                sweepJob = job
+                _sweep.value = SweepBoard.IDLE.start(all.map { it.id })
+            }
+            var completed = false
             try {
                 // A handful at a time: more only queue in the radio and spoil each
                 // other's figures. Real round trips each start a small core: fewer.
@@ -769,15 +895,29 @@ class VoltaRepository(private val context: Context) {
                     heavyParallel = if (battery) PingEngine.HEAVY_PARALLEL - 2 else PingEngine.HEAVY_PARALLEL,
                     realDelayTimeoutMs = PingEngine.SWEEP_TIMEOUT_MS
                 ) { id, r ->
-                    landed[id] = r
-                    _sweep.update { it.record(id, r) }
+                    synchronized(gate) {
+                        if (sweepJob === job && job.isActive && revision == start.attempt) {
+                            landed[id] = r
+                            _sweep.update { it.record(id, r) }
+                        }
+                    }
                 }
+                db.withTransaction {
+                    checkCurrent(start)
+                    // A silent sweep provides no control sample for charging individual failures.
+                    if (landed.values.any { it.success }) {
+                        landed.forEach { (id, result) -> byId[id]?.let { persist(it, result) } }
+                    }
+                    checkCurrent(start)
+                }
+                completed = true
                 landed.count { it.value.success }
             } finally {
-                withContext(NonCancellable) {
-                    val rows = landed.mapNotNull { (id, r) -> byId[id]?.let { healthOf(it, r) } }
-                    if (rows.isNotEmpty()) serverDao.updateHealthAll(rows)
-                    _sweep.update { it.finish() }
+                synchronized(gate) {
+                    if (sweepJob === job) {
+                        sweepJob = null
+                        _sweep.value = if (completed) _sweep.value.finish() else SweepBoard.IDLE
+                    }
                 }
             }
         }
@@ -789,7 +929,7 @@ class VoltaRepository(private val context: Context) {
      */
     private suspend fun persist(server: ServerEntity, result: PingResult) {
         val row = healthOf(server, result)
-        serverDao.updateHealth(id = row.id, latency = row.latency, ewma = row.ewma, failStreak = row.failStreak)
+        serverDao.updateHealth(row.id, row.latency, row.ewma, row.failStreak, result.timestamp)
     }
 
     private fun healthOf(server: ServerEntity, result: PingResult): HealthUpdate {
@@ -802,7 +942,11 @@ class VoltaRepository(private val context: Context) {
             } else {
                 server.ewmaMs
             },
-            failStreak = if (ok) 0 else (server.failStreak + 1).coerceAtMost(9)
+            failStreak = when {
+                result.estimate -> server.failStreak
+                ok -> 0
+                else -> (server.failStreak + 1).coerceAtMost(9)
+            }
         )
     }
 
@@ -853,6 +997,7 @@ class VoltaRepository(private val context: Context) {
     /** Binds a routing profile to one subscription; rejects another subscription's profile. */
     suspend fun bindSubscriptionRouting(subscriptionId: Long, profileId: Long) =
         withContext(Dispatchers.IO) {
+            geoRequests.remove(subscriptionId)
             if (profileId == 0L) {
                 subDao.bindRoutingProfile(subscriptionId, 0)
                 return@withContext
@@ -869,12 +1014,14 @@ class VoltaRepository(private val context: Context) {
     suspend fun saveRoutingProfile(profile: RoutingProfileEntity): Long =
         if (profile.id == 0L) routingDao.insert(profile)
         else {
+            profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
             routingDao.update(profile)
             profile.id
         }
 
     suspend fun updateRoutingRules(profileId: Long, rules: List<RoutingRuleDto>) {
         val p = routingDao.getById(profileId) ?: return
+        p.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(
             p.copy(
                 rulesJson = RoutingEngine.serializeRules(rules),
@@ -886,11 +1033,13 @@ class VoltaRepository(private val context: Context) {
     suspend fun renameRoutingProfile(profileId: Long, name: String) {
         val profile = routingDao.getById(profileId) ?: return
         if (profile.isBuiltIn || name.isBlank()) return
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(profile.copy(name = name.trim(), updatedAt = System.currentTimeMillis()))
     }
 
     suspend fun setRoutingProviderRules(profileId: Long, enabled: Boolean) {
         val profile = routingDao.getById(profileId) ?: return
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(
             profile.copy(useProviderRules = enabled, updatedAt = System.currentTimeMillis())
         )
@@ -898,6 +1047,7 @@ class VoltaRepository(private val context: Context) {
 
     suspend fun setRoutingDns(profileId: Long, remote: String, domestic: String) {
         val profile = routingDao.getById(profileId) ?: return
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         routingDao.update(
             profile.copy(
                 remoteDns = remote.trim(),
@@ -909,6 +1059,7 @@ class VoltaRepository(private val context: Context) {
 
     suspend fun deleteRoutingProfile(profile: RoutingProfileEntity) = withContext(Dispatchers.IO) {
         if (profile.isBuiltIn) return@withContext
+        profile.sourceSubscriptionId?.let { geoRequests.remove(it) }
         subDao.unbindRoutingProfile(profile.id)
         routingDao.delete(profile)
         if (routingDao.getActive() == null) {
@@ -943,17 +1094,98 @@ class VoltaRepository(private val context: Context) {
 
     suspend fun probeNetwork(): Pair<NetworkRegime, List<SiteProbeResult>> =
         withContext(Dispatchers.IO) {
+            val stamp = stamp()
+            if (!online()) fail(R.string.servers_balancer_offline)
             val outcome = NetworkProbe(prefs.batterySaver.first()).run()
-            prefs.setNetworkRegime(outcome.regime.name)
-            rememberNetwork(outcome)
+            publish(stamp) { rememberNetwork(stamp.route, outcome) }
             outcome.regime to outcome.probes
         }
 
-    /** The last network check, valid while the phone stays on the same network. */
-    private data class NetworkMemo(val key: String, val outcome: NetworkProbe.Outcome, val at: Long)
+    // The short monitor also orders synchronous stop/invalidate against the final service
+    // command. Never suspend under it. The coroutine mutex protects DB/plan preparation.
+    private val gate = Any()
+    private val geminiRevision = MutableStateFlow(0L)
+    @Volatile private var geminiChecks: GeminiChecks? = null
+    @Volatile private var geminiPath: RepositoryStamp? = null
+    @Volatile private var geminiConfig = 0L
 
-    @Volatile
-    private var networkMemo: NetworkMemo? = null
+    private fun revokeGemini() {
+        geminiPath = null
+        geminiChecks?.updateAccess(null)
+        geminiRevision.update { it + 1 }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unrestrictedNetwork(): Boolean = try {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val active = cm?.activeNetwork
+        val networks = cm?.allNetworks.orEmpty()
+        val always = alwaysOn.value
+        cm != null && active != null && active in networks && cm.defaultProxy == null &&
+            always?.on != true && always?.lockdown != true &&
+            cm.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true &&
+            networks.all { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@all false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } && active == cm.activeNetwork
+    } catch (_: RuntimeException) { false }
+
+    private fun idleForGemini() = !awaitingTunnelStart && !autoPicking.value && _pendingSwitch.value == null &&
+        VoltaVpnService.switching.value == null && !VoltaVpnService.tunnelCheckInProgress
+
+    internal fun observeGemini(scope: CoroutineScope, checks: GeminiChecks) {
+        geminiChecks = checks
+        checks.routeCurrent = { access ->
+            val now = stamp()
+            geminiPath == now && access.attemptId == revision && access.configurationGeneration == geminiConfig &&
+                idleForGemini() && online() && if (access.serverId == null) {
+                    now.canCompareDirect(false, unrestrictedNetwork())
+                } else verifiedGemini.value == now && !stopping
+        }
+        val connection = combine(vpnState, liveServerId, connectedSince, switching, autoPicking) { state, id, since, move, picking ->
+            listOf(state, id, since, move, picking)
+        }
+        val selection = combine(connectMode, simpleMode, autoSubscription, autoBySubscription, alwaysOn) { mode, simple, sub, limit, always ->
+            listOf(mode, simple, sub, limit, always)
+        }.distinctUntilChanged()
+        val config = combine(subscriptions, routingProfiles, servers.map { rows ->
+            rows.map { it.copy(lastPingAt = 0, latencyMs = -1, ewmaMs = -1, failStreak = 0, isFavorite = false) }
+        }.distinctUntilChanged(), combine(adBlock, blockTorrents, localDns, perAppMode, perAppPackages) { a, b, d, m, p ->
+            listOf(a, b, d, m, p)
+        }) { subs, profiles, nodes, options -> listOf(subs, profiles, nodes, options) }.distinctUntilChanged()
+        scope.launch(Dispatchers.IO) {
+            val changes = combine(connection, config, verifiedGemini, geminiRevision, selection) { _, _, _, tick, _ -> tick }
+            changes.collectLatest { tick ->
+                checks.updateAccess(null)
+                val version = ++geminiConfig
+                delay(400)
+                val now = stamp()
+                if (!idleForGemini() || !online() || now.route.key == null) return@collectLatest
+                val policy = policy()
+                val up = now.state == VpnConnectionState.CONNECTED && !stopping && verifiedGemini.value == now
+                val off = !up && now.canCompareDirect(false, unrestrictedNetwork())
+                if (!up && !off) return@collectLatest
+                synchronized(gate) {
+                    if (geminiRevision.value != tick || now != stamp() || !idleForGemini()) return@synchronized
+                    geminiPath = now
+                    checks.updateAccess(GeminiAccess(now.route.generation, now.attempt, policy.mode, policy.limit,
+                        version, now.state, now.liveId.takeIf { up }, ConfigBuilder.EXIT_CHECK_PORT.takeIf { up }, off))
+                }
+            }
+        }
+    }
+    @Volatile private var generation = 0L
+    @Volatile private var revision = 0L
+    @Volatile private var stopping = false
+    @Volatile private var networkMemo: RepositoryMemo? = null
+    private var networkMeasuredAt = -1L
+    private var freshRequested = false
+    private var pickJob: Deferred<AutoBalancer.Decision?>? = null
+    private var backgroundPick: Job? = null
+    private var refineJob: Job? = null
+    private var sweepJob: Job? = null
+    private val failedIds = mutableSetOf<Long>()
 
     /**
      * Identity of the physical network this app sees (it is outside its own VPN).
@@ -965,24 +1197,154 @@ class VoltaRepository(private val context: Context) {
             ?.activeNetwork?.toString()
     }.getOrNull()
 
-    private fun rememberNetwork(outcome: NetworkProbe.Outcome) {
-        val key = networkKey() ?: return
-        networkMemo = if (outcome.hasAnyNetwork) {
-            NetworkMemo(key, outcome, System.currentTimeMillis())
-        } else {
-            null
+    private fun online() = DeviceState.underlying(context) == DeviceState.Underlying.OK
+
+    private fun stamp() = RepositoryStamp(
+        revision, RepositoryRoute(generation, networkKey()), vpnState.value, liveServerId.value, connectedSince.value
+    )
+
+    private suspend fun checkCurrent(expected: RepositoryStamp) {
+        val job = currentCoroutineContext()[Job]
+        if (!expected.permits(stamp(), job?.isActive == true, online()) || expected.attempt != revision) {
+            throw CancellationException("Superseded network operation")
         }
     }
 
-    private fun knownNetwork(maxAgeMs: Long = NETWORK_MEMO_TTL_MS): NetworkProbe.Outcome? {
-        val memo = networkMemo ?: return null
-        val fresh = System.currentTimeMillis() - memo.at < maxAgeMs
-        return memo.outcome.takeIf { fresh && memo.key == networkKey() }
+    private suspend fun publish(expected: RepositoryStamp, block: () -> Unit) {
+        val job = currentCoroutineContext()[Job]
+        checkCurrent(expected)
+        synchronized(gate) {
+            if (job?.isActive != true || expected.attempt != revision || expected.liveId != liveServerId.value ||
+                expected.since != connectedSince.value || expected.state != vpnState.value
+            ) throw CancellationException("Superseded result")
+            block()
+        }
     }
 
-    /** Forget the network answer, e.g. when Wi-Fi ↔ mobile data changed under us. */
-    fun forgetNetwork() {
+    private inner class Attempt(val stamp: RepositoryStamp, val policy: Policy, val selected: ServerEntity?) {
+        suspend fun validate(expectedId: Long? = selected?.id) {
+            if ((stopping && stamp.state != VpnConnectionState.DISCONNECTED) ||
+                policy != this@VoltaRepository.policy() || serverDao.getSelected()?.id != expectedId
+            ) {
+                throw CancellationException("Selection changed")
+            }
+            checkCurrent(stamp)
+        }
+
+        /** Selection and statistics use a single transaction; cancellation rolls both back. */
+        suspend fun commit(
+            next: ServerEntity?,
+            scope: BalancerScope? = policy.mode.scope,
+            manual: Boolean = false,
+            measurement: Measurement? = null,
+            guard: Boolean = false
+        ) {
+            validate()
+            db.withTransaction {
+                if (guard && serviceBusy()) throw CancellationException("Service is checking the exit")
+                if (next != null) {
+                    val actual = serverDao.getById(next.id)
+                    val byHand = manual && policy.mode == ConnectMode.MANUAL && next.id == selected?.id
+                    if (actual == null || (!byHand && !policy.allows(actual, scope)) ||
+                        ServerClassifier.stableKey(actual) != ServerClassifier.stableKey(next)
+                    ) throw CancellationException("Target changed")
+                    checkCurrent(stamp)
+                    if (next.id != selected?.id) serverDao.selectServer(next.id)
+                }
+                if (measurement != null && !measurement.decision.retryLater) {
+                    val ranked = measurement.decision.ranked
+                    val hasConfirmed = ranked.any { it.confirmed }
+                    for (row in ranked) {
+                        if (!policy.allows(row.server, scope) || (row.ok && !row.confirmed)) continue
+                        if (!row.ok && (row.server.id == stamp.liveId || !hasConfirmed)) continue
+                        currentCoroutineContext().ensureActive()
+                        if (stamp.attempt != revision) throw CancellationException("Obsolete measurements")
+                        serverDao.updateHealth(
+                            row.server.id, row.latencyMs, row.ewmaMs,
+                            if (row.ok) 0 else (row.server.failStreak + 1).coerceAtMost(9), measurement.at
+                        )
+                    }
+                }
+                checkCurrent(stamp)
+                if (guard && serviceBusy()) throw CancellationException("Service took over")
+            }
+            validate(next?.id ?: selected?.id)
+            if (measurement != null) publish(stamp) {
+                measurement.network?.let { rememberNetwork(stamp.route, it) }
+                _lastDecision.value = measurement.decision
+            }
+        }
+    }
+
+    private suspend fun capture(expected: RepositoryStamp = stamp()): Attempt {
+        if (!online() || expected.route.key == null) fail(R.string.servers_balancer_offline)
+        val attempt = Attempt(expected, policy(), serverDao.getSelected())
+        attempt.validate()
+        return attempt
+    }
+
+    private fun rememberNetwork(route: RepositoryRoute, outcome: NetworkProbe.Outcome) {
+        if (outcome.measuredAtElapsedMs < networkMeasuredAt) return
+        networkMeasuredAt = outcome.measuredAtElapsedMs
+        currentRegime.value = outcome.regime.name
+        networkMemo = if (outcome.hasAnyNetwork) RepositoryMemo(route, outcome) else null
+    }
+
+    private fun clearNetwork() {
         networkMemo = null
+        networkMeasuredAt = -1L
+        currentRegime.value = NetworkRegime.UNKNOWN.name
+        _lastDecision.value = null
+    }
+
+    /** Called under gate. Cancellation is synchronous even when a native probe is still unwinding. */
+    private fun invalidate(clearRoute: Boolean = false) {
+        revision++
+        revokeGemini()
+        pickJob?.cancel()
+        pickJob = null
+        backgroundPick?.cancel()
+        backgroundPick = null
+        refineJob?.cancel()
+        refineJob = null
+        sweepJob?.cancel()
+        sweepJob = null
+        _sweep.value = SweepBoard.IDLE
+        _autoPicking.value = false
+        _pickPhase.value = null
+        _pendingSwitch.value = null
+        switcher.cancel()
+        freshRequested = false
+        failedIds.clear()
+        if (clearRoute) {
+            generation++
+            clearNetwork()
+        }
+    }
+
+    private suspend fun <T> changeSelection(block: suspend () -> T): T {
+        synchronized(gate) {
+            invalidate()
+            VoltaVpnService.invalidateTunnelChecks()
+            _lastDecision.value = null
+        }
+        return connectMutex.withLock { withContext(Dispatchers.IO) { block() } }
+    }
+
+    private inline fun <T> cancellableResult(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** Repeated taps during the same fresh request join the measurement already in flight. */
+    fun forgetNetwork() = synchronized(gate) {
+        if (!freshRequested) {
+            invalidate(clearRoute = true)
+            freshRequested = true
+        }
     }
 
     /**
@@ -1005,72 +1367,83 @@ class VoltaRepository(private val context: Context) {
          */
         reuseNetworkMs: Long = 0,
         /**
-         * Also move to the chosen node. Off for background runs, which measure first
-         * and commit with [commitPick] only once they hold the connect lock.
+         * Off means a read-only measurement, including statistics and UI state.
          */
         select: Boolean = true
     ): AutoBalancer.Decision = withContext(Dispatchers.IO) {
+        val start = stamp()
+        connectMutex.withLock {
+            val attempt = capture(start)
+            val measured = measure(attempt, scope, quick, instant, exclude, reuseNetworkMs, onPhase)
+            if (select) applyPick(attempt, measured, connect = isConnected())
+            measured.decision
+        }
+    }
+
+    private data class Measurement(val decision: AutoBalancer.Decision, val network: NetworkProbe.Outcome?, val at: Long)
+
+    private suspend fun measure(
+        attempt: Attempt, scope: BalancerScope, quick: Boolean, instant: Boolean = false,
+        exclude: Long? = null, reuseNetworkMs: Long = 0, onPhase: (AutoBalancer.Phase) -> Unit = {},
+        network: NetworkProbe.Outcome? = null, confirmedId: Long? = null
+    ): Measurement {
         val battery = prefs.batterySaver.first()
-        val balancer = AutoBalancer(PingEngine(context, batterySaver = battery), NetworkProbe(battery))
-        val current = serverDao.getSelected()
+        val probe = NetworkProbe(battery)
+        val balancer = AutoBalancer(PingEngine(context, batterySaver = battery), probe)
+        val pool = serverDao.getAll().filter { attempt.policy.allows(it, scope) && it.id != exclude }
+        val candidates = if (exclude == null) pool else recoveryCandidates(pool, synchronized(gate) { failedIds.toSet() })
+        val current = attempt.selected?.takeIf { node -> candidates.any { it.id == node.id } }
+        val job = currentCoroutineContext()[Job]
+        val phase: (AutoBalancer.Phase) -> Unit = { value ->
+            synchronized(gate) {
+                if (job?.isActive == true && revision == attempt.stamp.attempt) onPhase(value)
+            }
+        }
+        val outcome = network ?: if (scope == BalancerScope.ALL && candidates.isNotEmpty()) {
+            networkMemo?.read(attempt.stamp.route, SystemClock.elapsedRealtime(), reuseNetworkMs) ?: run {
+                phase(AutoBalancer.Phase.PROBING_NETWORK)
+                if (quick) probe.runFast() else probe.run()
+            }
+        } else null
         val remembered = buildMap {
             prefs.lastGoodHome.first().takeIf { it > 0 }?.let { put(BalancerScope.NORMAL, it) }
             prefs.lastGoodLte.first().takeIf { it > 0 }?.let { put(BalancerScope.BYPASS, it) }
         }
+        attempt.validate()
+        val at = System.currentTimeMillis()
         val decision = balancer.choose(
-            servers = autoPool(serverDao.getAll(), scope).filter { it.id != exclude },
+            servers = candidates,
             scope = scope,
             current = current,
-            pingType = prefs.defaultPingType.first(),
-            onPhase = onPhase,
+            pingType = if (exclude != null || !instant) PingType.REAL_DELAY else prefs.defaultPingType.first(),
+            onPhase = phase,
             remembered = remembered,
             quick = quick,
-            knownNetwork = if (reuseNetworkMs > 0) knownNetwork(reuseNetworkMs) else null,
-            instant = instant
+            knownNetwork = if (exclude != null) outcome?.copy(regime = NetworkRegime.UNKNOWN) else outcome,
+            instant = instant && exclude == null,
+            confirmedId = confirmedId
         )
-
-        decision.ranked.forEach { ranked ->
-            serverDao.updateHealth(
-                id = ranked.server.id,
-                latency = ranked.latencyMs,
-                ewma = ranked.ewmaMs,
-                failStreak = if (ranked.ok) 0 else (ranked.server.failStreak + 1).coerceAtMost(9)
-            )
+        attempt.validate()
+        val target = decision.selected?.takeIf { next ->
+            !decision.retryLater && candidates.any { it.id == next.id } &&
+                (next.id == confirmedId || (instant && exclude == null && decision.quick && decision.ranked.isEmpty()) ||
+                    decision.ranked.any { it.ok && it.server.id == next.id && (exclude == null || it.confirmed) })
         }
-        if (decision.probes.isNotEmpty()) {
-            prefs.setNetworkRegime(decision.regime.name)
-            if (scope == BalancerScope.ALL) {
-                val homeOk = decision.probes.count { it.category == SiteCategory.FOREIGN && it.reachable }
-                val lteOk = decision.probes.count { it.category == SiteCategory.RU_WHITELIST && it.reachable }
-                rememberNetwork(
-                    NetworkProbe.Outcome(
-                        regime = decision.regime,
-                        probes = decision.probes,
-                        foreignOk = homeOk,
-                        foreignTotal = NetworkProbe.HOME_HOSTS.size,
-                        localOk = lteOk,
-                        localTotal = NetworkProbe.LTE_HOSTS.size
-                    )
-                )
-            }
-        }
-        // A quick pick says why it took its node (remembered, or first to answer) until
-        // the full comparison after connecting has numbers to show.
-        if (decision.ranked.isNotEmpty() || (decision.quick && decision.selected != null)) {
-            _lastDecision.value = decision
-        }
-        if (select) commitPick(decision, exclude)
-        decision
+        return Measurement(decision.copy(selected = target, switched = target != null && decision.switched,
+            network = outcome, regime = outcome?.regime ?: decision.regime), outcome, at)
     }
 
-    /** Moves to the node [decision] chose; a live tunnel follows by itself. */
-    private suspend fun commitPick(decision: AutoBalancer.Decision, exclude: Long?) {
-        // Leaving a failed node for one nobody measured would only trade one guess for
-        // another; better to stay until something answers.
-        val next = decision.selected?.takeIf { pick ->
-            exclude == null || decision.ranked.any { it.ok && it.server.id == pick.id }
-        } ?: return
-        if (next.id != serverDao.getSelected()?.id) moveTunnelTo(next.id)
+    private suspend fun applyPick(attempt: Attempt, measured: Measurement, connect: Boolean, guard: Boolean = false) {
+        val decision = measured.decision
+        val next = decision.selected
+        val plan = if (connect && next != null && (!isConnected() || liveServerId.value != next.id)) {
+            planFor(next, SwitchOrigin.AUTO)
+        } else null
+        if (guard && serviceBusy()) return
+        attempt.commit(next, decision.scope, measurement = measured, guard = guard)
+        if (plan != null) publish(attempt.stamp) {
+            if (!guard || !serviceBusy()) requestTunnel(plan)
+        }
     }
 
     /**
@@ -1090,21 +1463,26 @@ class VoltaRepository(private val context: Context) {
         excludeServerId: Long? = null,
         origin: SwitchOrigin = SwitchOrigin.AUTO
     ): VoltaVpnService.ConnectionPlan = withContext(Dispatchers.IO) {
+        val start = stamp()
+        connectMutex.withLock { selectedPlan(capture(start), origin, excludeServerId) }
+    }
+
+    private suspend fun selectedPlan(
+        attempt: Attempt, origin: SwitchOrigin, exclude: Long? = null
+    ): VoltaVpnService.ConnectionPlan {
+        val manual = origin == SwitchOrigin.MANUAL && attempt.policy.mode == ConnectMode.MANUAL && exclude == null
+        val server = attempt.selected?.takeIf { it.id != exclude && (manual || attempt.policy.allows(it)) }
+            ?: serverDao.getAll().filter { it.id != exclude && attempt.policy.allows(it) && ConfigBuilder.canDial(it) }
+                .minByOrNull { it.score } ?: fail(R.string.home_err_no_servers_available)
+        val plan = planFor(server, origin)
+        attempt.commit(server, manual = manual)
+        return plan
+    }
+
+    private suspend fun planFor(server: ServerEntity, origin: SwitchOrigin): VoltaVpnService.ConnectionPlan {
         // Without the native core a "connection" would be a lie: the TUN would come up
         // with nothing behind it and the app would claim CONNECTED.
         if (!isCoreAvailable()) fail(R.string.home_err_build_cannot_connect)
-        val all = serverDao.getAll()
-        if (all.isEmpty()) fail(R.string.home_err_add_first)
-
-        var server = serverDao.getSelected()
-        if (server == null || server.id == excludeServerId) {
-            val dialable = all.filter { it.id != excludeServerId && ConfigBuilder.canDial(it) }
-            // A provider balancer only when nothing else is left.
-            server = (AutoBalancer.poolFor(dialable, BalancerScope.ALL).ifEmpty { dialable })
-                .minByOrNull { it.score }
-                ?: fail(R.string.home_err_no_servers_available)
-            serverDao.selectServer(server.id)
-        }
         ConfigBuilder.dialProblem(server)?.let { error(it) }
 
         val routing = routingFor(server)
@@ -1120,7 +1498,7 @@ class VoltaRepository(private val context: Context) {
             blockTorrents = prefs.blockTorrents.first()
         )
 
-        VoltaVpnService.ConnectionPlan(
+        return VoltaVpnService.ConnectionPlan(
             serverId = server.id,
             serverName = OpenFluxLink.shownRemark(context, server.remark),
             configJson = config,
@@ -1133,34 +1511,63 @@ class VoltaRepository(private val context: Context) {
         )
     }
 
-    /** Picks a different node after [failedServerId] died, then rebuilds the plan. */
-    private suspend fun planAfterFailure(failedServerId: Long): VoltaVpnService.ConnectionPlan? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                if (!prefs.autoFailover.first()) return@runCatching null
-                serverDao.getById(failedServerId)?.let { failed ->
-                    serverDao.updateHealth(
-                        id = failed.id,
-                        latency = -1,
-                        ewma = failed.ewmaMs,
-                        failStreak = (failed.failStreak + 1).coerceAtMost(9)
-                    )
-                }
-                val candidates = autoPool(serverDao.getAll(), effectiveMode().scope)
-                    .filter { it.id != failedServerId && ConfigBuilder.canDial(it) }
-                // Stay inside the group the user asked for: an LTE exit is no use on
-                // Wi-Fi and a Home exit dies on a whitelisted mobile network.
-                val next = groupFor(candidates).minByOrNull { it.score }
-                    ?: AutoBalancer.poolFor(candidates, BalancerScope.ALL).minByOrNull { it.score }
-                    ?: return@runCatching null
-                serverDao.selectServer(next.id)
-                buildConnectionPlan(excludeServerId = failedServerId)
-            }.getOrNull()
+    private suspend fun serviceRecovery(
+        failedId: Long, block: suspend (Attempt) -> VoltaVpnService.ConnectionPlan?
+    ): VoltaVpnService.ConnectionPlan? = withContext(Dispatchers.IO) {
+        val start = stamp()
+        connectMutex.withLock {
+            if (stopping || !online() || (!isConnected() && vpnState.value != VpnConnectionState.CONNECTING)) {
+                return@withLock null
+            }
+            val attempt = capture(start)
+            if (attempt.selected?.id != failedId) return@withLock null
+            block(attempt)
         }
+    }
+
+    private suspend fun planAfterFailure(failedServerId: Long): VoltaVpnService.ConnectionPlan? =
+        serviceRecovery(failedServerId) { attempt -> recover(attempt, failedServerId) }
+
+    private suspend fun recover(attempt: Attempt, failedId: Long, guard: Boolean = false): VoltaVpnService.ConnectionPlan? {
+        if (attempt.policy.mode == ConnectMode.MANUAL) return null
+        if (!prefs.autoFailover.first()) return null
+        if (guard && serviceBusy()) return null
+        publish(attempt.stamp) { clearNetwork() }
+        val network = NetworkProbe(prefs.batterySaver.first()).runFast()
+        if (!network.hasAnyNetwork || (guard && serviceBusy())) return null
+        attempt.validate()
+        val scope = attempt.policy.mode.scope ?: BalancerScope.ALL
+        val result = measure(attempt, scope, quick = true, exclude = failedId, network = network)
+        val next = result.decision.selected ?: return null
+        if (guard && serviceBusy()) return null
+        val plan = planFor(next, SwitchOrigin.AUTO)
+        if (!prefs.autoFailover.first()) return null
+        if (guard && serviceBusy()) return null
+        attempt.commit(next, scope, measurement = result, guard = guard)
+        publish(attempt.stamp) { failedIds += failedId }
+        return plan
+    }
 
     suspend fun connectSelected(origin: SwitchOrigin = SwitchOrigin.AUTO) = withContext(Dispatchers.IO) {
-        val plan = buildConnectionPlan(origin = origin)
-        VoltaVpnService.connect(context, plan)
+        val start = stamp()
+        connectMutex.withLock { connectSelectedLocked(capture(start), origin) }
+    }
+
+    private suspend fun connectSelectedLocked(attempt: Attempt, origin: SwitchOrigin) {
+        val plan = selectedPlan(attempt, origin)
+        publish(attempt.stamp) { requestTunnel(plan) }
+    }
+
+    private fun requestTunnel(plan: VoltaVpnService.ConnectionPlan) {
+        awaitingTunnelStart = vpnState.value == VpnConnectionState.DISCONNECTED
+        verifiedGemini.value = null
+        revokeGemini()
+        try {
+            VoltaVpnService.connect(context, plan)
+        } catch (e: Exception) {
+            awaitingTunnelStart = false
+            throw e
+        }
     }
 
     /**
@@ -1170,93 +1577,86 @@ class VoltaRepository(private val context: Context) {
      */
     suspend fun reapplyTunnel() = withContext(Dispatchers.IO) {
         connectMutex.withLock {
-            if (isConnected()) connectSelected()
+            if (isConnected()) {
+                val attempt = capture()
+                if (attempt.selected?.id != liveServerId.value) return@withLock
+                connectSelectedLocked(attempt, if (attempt.policy.mode == ConnectMode.MANUAL) SwitchOrigin.MANUAL else SwitchOrigin.AUTO)
+            }
         }
     }
-
-    /** Servers of the group the current connect mode works with. */
-    private suspend fun groupFor(servers: List<ServerEntity>): List<ServerEntity> =
-        when (effectiveMode()) {
-            ConnectMode.AUTO_HOME -> AutoBalancer.poolFor(servers, BalancerScope.NORMAL)
-            ConnectMode.AUTO_LTE -> AutoBalancer.poolFor(servers, BalancerScope.BYPASS)
-            ConnectMode.AUTO_HOME_LTE -> AutoBalancer.filterByRegime(
-                servers,
-                runCatching { NetworkRegime.valueOf(prefs.networkRegime.first()) }
-                    .getOrDefault(NetworkRegime.UNKNOWN)
-            )
-
-            ConnectMode.MANUAL -> servers
-        }
 
     /**
      * The big button. Auto modes first pick the best node of their group (Home+LTE
      * probes the network to learn which group that is), then raise the tunnel on it.
-     * A run that measured nothing still connects to the best node known so far: the
-     * probe can be wrong, the tunnel attempt tells the truth.
      */
     suspend fun connectWithMode(
         onPhase: (AutoBalancer.Phase) -> Unit = {}
-    ): AutoBalancer.Decision? = withContext(Dispatchers.IO) {
-        // The user goes first: a background comparison still measuring gives way
-        // instead of making the button wait for it.
-        refineJob?.cancel()
-        backgroundPick?.cancel()
-        _autoPicking.value = true
-        try {
-            connectMutex.withLock {
-                pickJob = coroutineContext[Job]
-                try {
-                    connectWithModeLocked { phase ->
-                        _pickPhase.value = phase
-                        onPhase(phase)
+    ): AutoBalancer.Decision? = coroutineScope {
+        val work = synchronized(gate) {
+            pickJob?.takeUnless { it.isCompleted || it.isCancelled } ?: run {
+                val fresh = freshRequested
+                invalidate()
+                stopping = false
+                freshRequested = fresh
+                _autoPicking.value = true
+                val ticket = revision
+                async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    connectMutex.withLock {
+                        currentCoroutineContext().ensureActive()
+                        val attempt = capture()
+                        if (ticket != attempt.stamp.attempt) throw CancellationException()
+                        connectWithModeLocked(attempt, fresh) { phase ->
+                            _pickPhase.value = phase
+                            onPhase(phase)
+                        }
                     }
-                } finally {
-                    pickJob = null
+                }.also { job ->
+                    pickJob = job
+                    job.invokeOnCompletion {
+                        synchronized(gate) {
+                            if (pickJob === job) {
+                                pickJob = null
+                                freshRequested = false
+                                _autoPicking.value = false
+                                _pickPhase.value = null
+                            }
+                        }
+                    }
                 }
             }
-        } finally {
-            _autoPicking.value = false
-            _pickPhase.value = null
         }
+        work.await()
     }
-
-    @Volatile
-    private var pickJob: Job? = null
 
     /**
      * Stops a connect that is still choosing a server, whoever started it: the button,
      * a tile or Always-on. A tunnel that is already up is left as it is.
      */
-    fun cancelPick() {
-        pickJob?.cancel()
-        // The button lets go now; the measurements wind down on their own deadlines.
-        _autoPicking.value = false
-        _pickPhase.value = null
-    }
+    fun cancelPick() = synchronized(gate) { invalidate() }
 
     /**
      * The tunnel on [serverId] answered its first health check: clear its failure
      * streak and remember it as the node to start from next time in its group.
      */
     private suspend fun rememberHealthy(serverId: Long) = withContext(Dispatchers.IO) {
-        val server = serverDao.getById(serverId) ?: return@withContext
-        if (server.failStreak != 0) {
-            serverDao.updateHealth(
-                id = server.id,
-                latency = server.latencyMs,
-                ewma = server.ewmaMs,
-                failStreak = 0
-            )
-        }
-        // Remembered per group; provider balancers belong to none.
-        when (server.role) {
-            ServerRole.NORMAL -> prefs.setLastGood(home = true, serverId = server.id)
-            ServerRole.BYPASS_WHITELIST -> prefs.setLastGood(home = false, serverId = server.id)
-            ServerRole.AUTO -> Unit
+        val start = stamp()
+        connectMutex.withLock {
+            if (!online() || !isConnected() || start.liveId != serverId || stopping) return@withLock
+            val attempt = capture(start)
+            val server = attempt.selected?.takeIf { it.id == serverId && attempt.policy.allows(it) } ?: return@withLock
+            if (server.failStreak != 0) db.withTransaction {
+                checkCurrent(start)
+                serverDao.updateHealth(server.id, server.latencyMs, server.ewmaMs, 0, server.lastPingAt)
+                checkCurrent(start)
+            }
+            attempt.validate()
+            prefs.setLastGood(home = server.role == ServerRole.NORMAL, serverId = server.id)
+            publish(start) { failedIds.clear() }
         }
     }
 
     private suspend fun connectWithModeLocked(
+        attempt: Attempt, fresh: Boolean,
         onPhase: (AutoBalancer.Phase) -> Unit
     ): AutoBalancer.Decision? {
         // The simple screen can't show another mode, so a tile or shortcut that left one
@@ -1264,27 +1664,30 @@ class VoltaRepository(private val context: Context) {
         if (prefs.simpleMode.first() && prefs.connectMode.first() != ConnectMode.AUTO_HOME_LTE) {
             prefs.setConnectMode(ConnectMode.AUTO_HOME_LTE)
         }
-        // Without LTE servers Home+LTE and LTE run as Home: no site probe at connect.
-        val scope = effectiveMode().scope
-        // Connect-time pick is the quick one: last good node or a short race, so the
-        // tunnel is up in seconds. The thorough comparison follows in the background.
-        val decision = scope?.let {
-            runAutobalancer(it, onPhase, quick = true, reuseNetworkMs = CONNECT_MEMO_TTL_MS)
+        val mode = attempt.policy.mode
+        if (mode == ConnectMode.MANUAL) {
+            if (!isConnected() || liveServerId.value != attempt.selected?.id) connectSelectedLocked(attempt, SwitchOrigin.MANUAL)
+            return null
         }
-        if (decision != null && decision.selected == null) {
-            throw UiTextException(decision.reason, context)
+        val allowed = serverDao.getAll().filter { attempt.policy.allows(it, BalancerScope.ALL) }
+        val scope = GuardPolicy.effectiveMode(mode, GuardPolicy.hasLte(allowed)).scope ?: return null
+        if (mode != ConnectMode.AUTO_HOME && scope == BalancerScope.NORMAL) {
+            publish(attempt.stamp) { _notices.tryEmit(UiText.of(R.string.home_lte_missing)) }
         }
-        // A live tunnel already on the chosen node stays as it is; a switch on a live
-        // tunnel was already started by selectServer() and the service drops the repeat.
-        val liveOnSelected = isConnected() &&
-            VoltaVpnService.serverId.value == serverDao.getSelected()?.id
-        if (!liveOnSelected) connectSelected()
-        if (decision?.quick == true) scheduleRefine()
-        return decision
+        val live = attempt.selected?.takeIf { isConnected() && it.id == liveServerId.value && attempt.policy.allows(it, scope) }
+        if (live != null) {
+            publish(attempt.stamp) { onPhase(AutoBalancer.Phase.PROBING_NETWORK) }
+            return checkLive(attempt, live, fresh = true)
+        }
+        val result = measure(attempt, scope, quick = true, instant = !fresh,
+            reuseNetworkMs = if (fresh) 0 else CONNECT_MEMO_TTL_MS, onPhase = onPhase)
+        val next = result.decision.selected ?: throw UiTextException(result.decision.reason, context)
+        applyPick(attempt, result, connect = true)
+        if (result.decision.quick) scheduleRefine(attempt.stamp, next.id)
+        return result.decision
     }
 
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var refineJob: Job? = null
 
     /** Manual picks on a live tunnel, settled: the last tap wins (see [selectServer]). */
     private val switcher = LastWins<Long>(background, SWITCH_SETTLE_MS) { id -> switchByHand(id) }
@@ -1316,6 +1719,7 @@ class VoltaRepository(private val context: Context) {
             }
             // The tunnel went down meanwhile: nothing is moving any more.
             vpnState.collect { state ->
+                if (state != VpnConnectionState.DISCONNECTED) awaitingTunnelStart = false
                 if (state != VpnConnectionState.CONNECTED && state != VpnConnectionState.CONNECTING) {
                     _pendingSwitch.value = null
                 }
@@ -1323,64 +1727,53 @@ class VoltaRepository(private val context: Context) {
         }
     }
 
-    /** A background comparison still measuring; a connect cancels it. */
-    @Volatile
-    private var backgroundPick: Job? = null
-
-    /**
-     * After a quick connect, the full comparison (every node, finalists re-measured)
-     * as soon as the tunnel is up and past its first health check. It runs outside the
-     * tunnel and a clearly faster node then takes over in place.
-     */
-    private fun scheduleRefine() {
+    private fun scheduleRefine(parent: RepositoryStamp, serverId: Long): Unit = synchronized(gate) {
+        if (parent.attempt != revision) return@synchronized
         refineJob?.cancel()
         refineJob = background.launch {
             withTimeoutOrNull(REFINE_WAIT_FOR_TUNNEL_MS) {
-                vpnState.first { it == VpnConnectionState.CONNECTED }
+                combine(vpnState, liveServerId) { state, id ->
+                    state == VpnConnectionState.CONNECTED && id == serverId
+                }.first { it }
             } ?: return@launch
+            val start = stamp()
+            if (start.route != parent.route || start.attempt != parent.attempt || start.liveId != serverId) return@launch
             delay(REFINE_AFTER_CONNECT_MS)
-            if (isConnected()) runCatching { reevaluateAuto() }
+            if (prefs.autoRecheck.first()) cancellableResult { checkBackground(start, full = true) }
         }
     }
 
-    /**
-     * Measures in the background without holding up the button: the work runs on its
-     * own and a connect may cancel it. Null when it was cancelled or failed.
-     */
-    private suspend fun <T> measureAside(block: suspend () -> T): T? {
-        val work = background.async { block() }
-        backgroundPick = work
-        return try {
-            work.await()
-        } catch (e: Exception) {
-            // Our own caller being cancelled is passed on (and takes the work along);
-            // the work alone being cancelled or failing just means no answer.
-            if (!currentCoroutineContext().isActive) {
-                work.cancel()
-                throw e
+    private fun serviceBusy() = VoltaVpnService.tunnelCheckInProgress || VoltaVpnService.switching.value != null
+
+    private suspend fun checkBackground(
+        start: RepositoryStamp, full: Boolean = false, fresh: Boolean = false
+    ): AutoBalancer.Decision? = coroutineScope {
+        val job = currentCoroutineContext()[Job] ?: return@coroutineScope null
+        synchronized(gate) {
+            if (revision != start.attempt || stopping || !isConnected() || pickJob != null ||
+                backgroundPick != null || serviceBusy() || _pendingSwitch.value != null
+            ) return@coroutineScope null
+            backgroundPick = job
+        }
+        try {
+            connectMutex.withLock {
+                if (!online() || serviceBusy()) return@withLock null
+                val attempt = capture(start)
+                val live = attempt.selected?.takeIf { it.id == start.liveId } ?: return@withLock null
+                if (fresh && attempt.policy.mode == ConnectMode.MANUAL) return@withLock null
+                if (attempt.policy.mode != ConnectMode.MANUAL && !attempt.policy.allows(live)) return@withLock null
+                if (live.protocol == ProtocolType.OPENFLUX && OpenFluxRunner.waitsForCheck(live.rawLink)) return@withLock null
+                if (fresh) publish(start) { clearNetwork() }
+                checkLive(attempt, live, fresh, full)
             }
-            null
         } finally {
-            if (backgroundPick === work) backgroundPick = null
+            synchronized(gate) { if (backgroundPick === job) backgroundPick = null }
         }
     }
 
-    /** Re-run the auto choice on a live tunnel, e.g. after Wi-Fi ↔ mobile data. */
+    /** The notification asks for fresh evidence. Concurrent requests share one check. */
     suspend fun reevaluateAuto(): AutoBalancer.Decision? = withContext(Dispatchers.IO) {
-        if (!isConnected() || _autoPicking.value) return@withContext null
-        val scope = effectiveMode().scope ?: return@withContext null
-        val liveId = VoltaVpnService.serverId.value
-        // Measured without the connect lock, so the button never waits on it.
-        val decision = measureAside { runAutobalancer(scope, select = false) }
-            ?: return@withContext null
-        connectMutex.withLock {
-            // The button, a tile or a failover moved the tunnel meanwhile: theirs stands.
-            if (!isConnected() || _autoPicking.value || VoltaVpnService.serverId.value != liveId) {
-                return@withLock
-            }
-            commitPick(decision, exclude = null)
-        }
-        decision
+        checkBackground(stamp(), fresh = true)
     }
 
     // ------------------------------------------------------------ guard
@@ -1388,241 +1781,114 @@ class VoltaRepository(private val context: Context) {
     /** Optional switches (slow node, faster one found) — never more than 3 in 10 minutes. */
     private val switchLimiter = GuardPolicy.SwitchLimiter()
 
-    @Volatile
-    private var lastSlowRecheck = 0L
-
-    /** Downloaded bytes at the last check, and on which node: data through it proves it alive. */
-    @Volatile
-    private var guardTrafficMark = 0L
-
-    @Volatile
-    private var guardTrafficServer = 0L
-
     private val exitProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .proxy(
-                java.net.Proxy(
-                    java.net.Proxy.Type.SOCKS,
-                    java.net.InetSocketAddress("127.0.0.1", ConfigBuilder.EXIT_CHECK_PORT)
-                )
-            )
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .callTimeout(3, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
 
-    /**
-     * A real site through the running tunnel's exit (its check port always leaves
-     * through the node, whatever the routing). The time in ms, or -1 when nothing came
-     * back: that is "data no longer passes through this server".
-     */
-    private suspend fun tunnelProbe(): Long = withContext(Dispatchers.IO) {
-        for (url in TUNNEL_PROBE_URLS) {
-            val start = System.nanoTime()
-            val ok = runCatching {
-                exitProbeClient.newCall(Request.Builder().url(url).head().build())
-                    .execute().use { it.code in 100..599 }
-            }.getOrDefault(false)
-            if (ok) return@withContext ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
-        }
-        -1L
+    private suspend fun tunnelProbe(): Boolean = probeThroughTunnel(exitProbeClient)
+
+    suspend fun guardCheck(full: Boolean): Unit = withContext(Dispatchers.IO) {
+        if (!serviceBusy()) checkBackground(stamp(), full = full)
     }
 
-    /**
-     * One background check on a live tunnel, every two minutes while the screen is on
-     * (ConnectionGuard). Cheapest evidence first, and the group is measured only when
-     * the evidence calls for it:
-     *
-     *  1. No network or a captive portal: nothing a server change could fix — stop.
-     *  2. Home+LTE (only when LTE servers exist): the sites say which group fits this
-     *     network; the wrong group moves over at once.
-     *  3. The node in use is pinged directly (outside the tunnel). It answers:
-     *     - slow for itself ([GuardPolicy.isSlow]) and a site through the tunnel agrees →
-     *       the group is compared and a clearly faster node takes over;
-     *     - otherwise the periodic full comparison, if one is due.
-     *  4. It doesn't answer: it is only called dead when no data went through it since
-     *     the last check, a site through the tunnel fails too, and the internet itself
-     *     works. Then it is replaced.
-     *
-     * Everything runs outside the tunnel (this app is excluded from its own VPN), so a
-     * dead server can't hide behind a working tunnel.
-     */
-    suspend fun guardCheck(full: Boolean) = withContext(Dispatchers.IO) {
-        if (!isConnected() || _autoPicking.value) return@withContext
-        val live = serverDao.getById(VoltaVpnService.serverId.value) ?: return@withContext
-        if (com.ars3nb.volta.core.vpn.DeviceState.underlying(context) !=
-            com.ars3nb.volta.core.vpn.DeviceState.Underlying.OK
-        ) return@withContext
-        // An OpenFlux carrier waits for the user to pass a check: the node isn't dead,
-        // and moving off it would throw away the page the user is looking at.
-        if (live.protocol == ProtocolType.OPENFLUX && OpenFluxRunner.waitsForCheck(live.rawLink)) {
-            return@withContext
-        }
-        val mode = effectiveMode()
-        val battery = prefs.batterySaver.first()
-        val probe = NetworkProbe(battery)
-        val now = System.currentTimeMillis()
-
+    private suspend fun checkLive(
+        attempt: Attempt, live: ServerEntity, fresh: Boolean, full: Boolean = false
+    ): AutoBalancer.Decision? {
+        if (serviceBusy()) return null
+        val start = attempt.stamp
         val down = traffic.value.downlinkBytes
-        val downloaded = if (guardTrafficServer == live.id) (down - guardTrafficMark).coerceAtLeast(0) else 0L
-        guardTrafficMark = down
-        guardTrafficServer = live.id
-
-        if (mode == ConnectMode.AUTO_HOME_LTE) {
-            var network = probe.runFast()
-            // No site answers: there is no internet right now, and that is not the
-            // server's fault. Nothing to fix until the network is back.
-            if (!network.hasAnyNetwork) return@withContext
-            if (prefs.followNetwork.first()) {
-                val dialable = autoPool(serverDao.getAll(), BalancerScope.ALL).filter { ConfigBuilder.canDial(it) }
-                val fits = { outcome: NetworkProbe.Outcome ->
-                    AutoBalancer.filterByRegime(dialable, outcome.regime).any { it.id == live.id }
-                }
-                if (!fits(network)) {
-                    // The quick check stops at the first answer; before moving to the
-                    // other group, hear every site out so one slow host can't flip it.
-                    network = probe.run()
-                    if (!network.hasAnyNetwork) return@withContext
-                    saveNetwork(network)
-                    if (!fits(network)) {
-                        moveOff(live, BalancerScope.ALL, failed = false)
-                        return@withContext
-                    }
-                }
-            }
-            saveNetwork(network)
-        }
-
-        val answer = PingEngine(context, batterySaver = battery).stillAnswers(live)
-        if (answer.success) {
-            // An OpenFlux node's stored figure may be a guess from outside; only what
-            // went through it counts as its usual.
-            val usual = when {
-                live.ewmaMs > 0 -> live.ewmaMs
-                live.protocol == ProtocolType.OPENFLUX -> -1L
-                else -> live.latencyMs
-            }
-            persist(live, answer)
-            val slow = mode.scope != null &&
-                GuardPolicy.isSlow(answer.latencyMs, usual, GuardPolicy.slowBarMs(live))
-            if (slow && now - lastSlowRecheck >= GuardPolicy.SLOW_RECHECK_EVERY_MS) {
-                // One slow ping is not a slow server: a site through the tunnel must agree.
-                if (GuardPolicy.tunnelConfirmsSlow(tunnelProbe())) {
-                    lastSlowRecheck = now
-                    optionalRecheck(live.id, now)
-                    return@withContext
-                }
-            }
-            val power = com.ars3nb.volta.core.vpn.DeviceState.power(context)
-            if (full && GuardPolicy.fullAllowed(power.batteryLow, power.charging)) {
-                optionalRecheck(live.id, now)
-            }
-            return@withContext
-        }
-
-        // No answer from outside. Some networks drop the probe but not the traffic, so
-        // before calling the server dead: did data go through it, does a site load?
-        if (GuardPolicy.trafficProvesAlive(downloaded)) return@withContext
-        if (tunnelProbe() >= 0) return@withContext
-        // Other modes don't watch the sites; ask them only now, to be sure it is the
-        // server that went quiet and not the internet.
-        if (mode != ConnectMode.AUTO_HOME_LTE && !probe.runFast().hasAnyNetwork) return@withContext
-        // The sites answered and the server didn't: the server is the problem.
-        val scope = mode.scope
-        if (scope != null) {
-            moveOff(live, scope, failed = true)
-        } else if (prefs.autoFailover.first()) {
-            connectMutex.withLock {
-                if (!isConnected() || VoltaVpnService.serverId.value != live.id) return@withLock
-                planAfterFailure(live.id)?.let { VoltaVpnService.connect(context, it) }
+        val healthy = tunnelProbe()
+        attempt.validate()
+        if (serviceBusy()) return null
+        if (!healthy) {
+            if (GuardPolicy.trafficProvesAlive(traffic.value.downlinkBytes - down)) return null
+            if (!tunnelProbe()) {
+                attempt.validate()
+                if (serviceBusy() || GuardPolicy.trafficProvesAlive(traffic.value.downlinkBytes - down)) return null
+                val plan = recover(attempt, live.id, guard = true) ?: return null
+                publish(start) { if (!serviceBusy()) requestTunnel(plan) }
+                return _lastDecision.value
             }
         }
-    }
-
-    /** A comparison that may switch to a faster node, within the flapping limit. */
-    private suspend fun optionalRecheck(liveId: Long, now: Long) {
-        if (!switchLimiter.allow(now)) return
-        reevaluateAuto()
-        if (serverDao.getSelected()?.id?.let { it != liveId } == true) switchLimiter.record(now)
-    }
-
-    /**
-     * Wi-Fi ↔ mobile data under a live tunnel. Home+LTE probes the network again and
-     * moves to the group that fits; Home or LTE alone checks the node in use right away
-     * (its sockets died with the old network) instead of two minutes later.
-     */
-    suspend fun onNetworkChanged(): Unit = withContext(Dispatchers.IO) {
-        forgetNetwork()
-        if (!isConnected()) return@withContext
-        when (effectiveMode()) {
-            ConnectMode.MANUAL -> Unit // the service's own health check covers it
-            ConnectMode.AUTO_HOME_LTE -> if (prefs.followNetwork.first()) reevaluateAuto() else guardCheck(full = false)
-            else -> guardCheck(full = false)
-        }
-    }
-
-    private suspend fun saveNetwork(outcome: NetworkProbe.Outcome) {
-        prefs.setNetworkRegime(outcome.regime.name)
-        rememberNetwork(outcome)
-    }
-
-    /**
-     * Takes a live tunnel off [from]: the group is measured (the network check just
-     * made is reused) and the tunnel moves to the best node that answered.
-     */
-    private suspend fun moveOff(from: ServerEntity, scope: BalancerScope, failed: Boolean) {
-        if (!isConnected() || VoltaVpnService.serverId.value != from.id) return
-        if (failed) persist(from, PingResult(from.remark, PingType.REAL_DELAY, -1, false))
-        val exclude = if (failed) from.id else null
-        val decision = measureAside {
-            runAutobalancer(
-                scope,
-                quick = true,
-                instant = false,
-                exclude = exclude,
-                reuseNetworkMs = NETWORK_MEMO_TTL_MS,
-                select = false
+        val scope = attempt.policy.mode.scope ?: return null
+        if (fresh) {
+            val network = if (scope == BalancerScope.ALL) NetworkProbe(prefs.batterySaver.first()).runFast() else null
+            attempt.validate()
+            if (serviceBusy()) return null
+            val kept = AutoBalancer.Decision(
+                scope = scope, regime = network?.regime ?: NetworkRegime.UNKNOWN,
+                selected = live, previous = live, switched = false, ranked = emptyList(),
+                probes = network?.probes.orEmpty(), reason = UiText.of(R.string.servers_balancer_kept, live.remark),
+                network = network
             )
-        } ?: return
-        connectMutex.withLock {
-            // The button, a tile or the service's own failover got there first.
-            if (!isConnected() || _autoPicking.value || VoltaVpnService.serverId.value != from.id) {
-                return@withLock
+            publish(start) {
+                if (network != null) rememberNetwork(start.route, network)
+                _lastDecision.value = kept
+                failedIds.clear()
             }
-            commitPick(decision, exclude)
-            if (decision.selected != null && serverDao.getSelected()?.id != from.id) scheduleRefine()
+            return kept
+        }
+        if (!full || !prefs.autoRecheck.first()) return null
+        val power = DeviceState.power(context)
+        val now = SystemClock.elapsedRealtime()
+        if (!GuardPolicy.fullAllowed(power.batteryLow, power.charging) || !switchLimiter.allow(now)) return null
+        val result = measure(attempt, scope, quick = false, confirmedId = live.id)
+        if (serviceBusy()) return null
+        val decision = result.decision
+        val challenger = decision.ranked.firstOrNull { it.ok && it.server.id == decision.selected?.id }
+        val holder = decision.ranked.firstOrNull { it.ok && it.server.id == live.id }
+        if (decision.switched && (challenger?.confirmed != true || holder?.confirmed != true || !AutoBalancer.beats(challenger, holder))) return null
+        applyPick(attempt, result, connect = true, guard = true)
+        if (decision.switched) switchLimiter.record(now)
+        return decision
+    }
+
+    suspend fun onNetworkChanged() {
+        synchronized(gate) {
+            // NetworkWatcher already revoked the old path. A service health check can
+            // finish on the new one before the watcher's settle delay expires.
+            val verified = verifiedGemini.value?.takeIf { it == stamp() && freshRequested }
+            invalidate(clearRoute = true)
+            if (verified != null) {
+                val settled = stamp()
+                if (verified.copy(attempt = settled.attempt, route = verified.route.copy(generation = settled.route.generation)) == settled)
+                    verifiedGemini.value = settled
+            }
+        }
+        withContext(Dispatchers.IO) {
+            if (online() && isConnected()) checkBackground(stamp(), fresh = prefs.followNetwork.first())
         }
     }
 
-    suspend fun setConnectMode(mode: ConnectMode) = prefs.setConnectMode(mode)
+    suspend fun setConnectMode(mode: ConnectMode) {
+        if (prefs.connectMode.first() != mode) changeSelection { prefs.setConnectMode(mode) }
+    }
     suspend fun setRefreshOnLaunch(v: Boolean) = prefs.setRefreshOnLaunch(v)
     suspend fun setFollowNetwork(v: Boolean) = prefs.setFollowNetwork(v)
     suspend fun setAutoRecheck(v: Boolean) = prefs.setAutoRecheck(v)
     suspend fun setHideBalancers(v: Boolean) = prefs.setHideBalancers(v)
 
     /** The simple screen has no mode picker, so it always runs in Home+LTE. */
-    suspend fun setSimpleMode(v: Boolean) {
+    suspend fun setSimpleMode(v: Boolean) = changeSelection {
         if (v) prefs.setConnectMode(ConnectMode.AUTO_HOME_LTE)
         prefs.setSimpleMode(v)
     }
 
 
-    fun disconnect() = VoltaVpnService.disconnect(context)
+    fun disconnect() = synchronized(gate) {
+        stopping = true
+        invalidate(clearRoute = true)
+        VoltaVpnService.invalidateTunnelChecks()
+        VoltaVpnService.disconnect(context)
+    }
 
     // ------------------------------------------------------------- fetching
 
-    private data class FetchedSubscription(val body: String, val routingHeader: String = "")
-
-    /** An error text with every trace of a hidden subscription's address taken out. */
-    private fun concealAddress(message: String?, url: String): String {
-        val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
-        var text = message?.trim().orEmpty()
-        listOf(url, host).filter { it.isNotBlank() }.forEach { text = text.replace(it, "…", ignoreCase = true) }
-        // Anything still looking like an address goes too.
-        text = text.replace(Regex("https?://\\S+"), "…")
-        return text.ifBlank { context.getString(R.string.home_err_subscription_update_failed) }
-    }
+    private data class FetchedSubscription(val body: String, val routingHeader: String = "", val remote: Boolean = true)
 
     private fun normalizeSubscriptionUrl(url: String): String {
         var value = url.trim().removePrefix("\uFEFF")
@@ -1632,19 +1898,12 @@ class VoltaRepository(private val context: Context) {
         return value
     }
 
-    /** Direct first; if that fails while the VPN is up, once more through the tunnel. */
-    private suspend fun fetchSubscriptionResilient(url: String, userAgent: String): FetchedSubscription =
-        try {
-            fetchSubscription(url, userAgent, http)
-        } catch (direct: Exception) {
-            if (!isConnected()) throw direct
-            runCatching { fetchSubscription(url, userAgent, tunnelHttp) }.getOrElse { throw direct }
-        }
-
     private suspend fun fetchSubscription(
         url: String,
         userAgent: String,
-        client: OkHttpClient
+        hwidEnabled: Boolean,
+        start: RepositoryStamp,
+        current: () -> Boolean
     ): FetchedSubscription {
         val normalizedUrl = normalizeSubscriptionUrl(url)
         // Pasted content rather than a URL.
@@ -1655,9 +1914,12 @@ class VoltaRepository(private val context: Context) {
             normalizedUrl.startsWith("{") || normalizedUrl.startsWith("[") ||
             normalizedUrl.contains("\n")
         ) {
-            return FetchedSubscription(normalizedUrl.removePrefix("data:"))
+            return FetchedSubscription(normalizedUrl.removePrefix("data:"), remote = false)
         }
 
+        val proxy = start.subscriptionProxy(stamp(), current()) ?: fail(R.string.servers_balancer_offline)
+        val client = subscriptionClient(proxy, current)
+        if (!normalizedUrl.startsWith("https://", true)) fail(R.string.home_err_https_only)
         val builder = Request.Builder()
             .url(normalizedUrl)
             .header("User-Agent", userAgent.trim().ifBlank { "Volta/1.0 (Android)" })
@@ -1667,10 +1929,11 @@ class VoltaRepository(private val context: Context) {
             .header("x-app-version", "1.0.0")
             .get()
 
-        if (prefs.sendHwid.first()) {
+        if (hwidEnabled && prefs.sendHwid.first()) {
             builder.header("x-hwid", HwidProvider.getHwid(context))
         }
 
+        if (!current()) throw CancellationException("Subscription route changed")
         val resp = try {
             client.newCall(builder.build()).execute()
         } catch (e: UnknownHostException) {
@@ -1680,12 +1943,14 @@ class VoltaRepository(private val context: Context) {
         } catch (e: SSLException) {
             fail(R.string.home_err_subscription_tls)
         } catch (e: IOException) {
+            if (!current()) throw CancellationException("Subscription route changed")
             fail(R.string.home_err_subscription_download)
         }
 
         resp.use {
             if (!it.isSuccessful) fail(R.string.home_err_subscription_http, "${it.code}")
             val body = it.body?.string().orEmpty().removePrefix("\uFEFF")
+            if (!current()) throw CancellationException("Subscription route changed")
             if (body.isBlank()) fail(R.string.home_err_subscription_empty)
 
             val title = headerIgnoreCase(it, "profile-title")
@@ -1732,7 +1997,7 @@ class VoltaRepository(private val context: Context) {
     suspend fun setDesignTheme(t: DesignTheme) = prefs.setDesignTheme(t)
     suspend fun setPerAppMode(mode: PerAppMode) = prefs.setPerAppMode(mode)
     suspend fun setPerAppPackages(packages: Set<String>) = prefs.setPerAppPackages(packages)
-    suspend fun setAutoFailover(v: Boolean) = prefs.setAutoFailover(v)
+    suspend fun setAutoFailover(v: Boolean) = changeSelection { prefs.setAutoFailover(v) }
     suspend fun setPingOnStart(v: Boolean) = prefs.setPingOnStart(v)
     suspend fun setDefaultPingType(t: PingType) = prefs.setDefaultPingType(t)
     suspend fun setBatterySaver(v: Boolean) = prefs.setBatterySaver(v)
@@ -1749,9 +2014,6 @@ class VoltaRepository(private val context: Context) {
         /** Must match the port ConfigBuilder gives the http inbound. */
         const val LOCAL_HTTP_PORT = 10809
 
-        /** A network check stays good this long on the same network. */
-        private const val NETWORK_MEMO_TTL_MS = 10 * 60_000L
-
         /** A connect trusts a network check this recent instead of probing again. */
         private const val CONNECT_MEMO_TTL_MS = 3 * 60_000L
 
@@ -1766,11 +2028,6 @@ class VoltaRepository(private val context: Context) {
 
         /** A tap's "switching" mark gives way to the service's within this long at most. */
         private const val PENDING_HANDOVER_MS = 5_000L
-
-        private val TUNNEL_PROBE_URLS = listOf(
-            "https://www.gstatic.com/generate_204",
-            "https://cp.cloudflare.com/generate_204"
-        )
 
         val SUBSCRIPTION_COLORS = listOf(
             "#C4784A", "#4A8FC4", "#5FB07A", "#B05FA8", "#C4A24A", "#4AC4B8"

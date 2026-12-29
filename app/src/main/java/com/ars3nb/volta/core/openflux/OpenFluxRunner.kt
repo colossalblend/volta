@@ -10,15 +10,20 @@ import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import com.ars3nb.volta.BuildConfig
 import com.ars3nb.volta.R
+import com.ars3nb.volta.core.helper.sendLine
+import com.ars3nb.volta.core.helper.stopHelper
 import com.ars3nb.volta.ui.openflux.OpenFluxCaptchaActivity
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
-import java.io.Writer
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,20 +81,15 @@ object OpenFluxRunner {
     private var process: Process? = null
 
     @Volatile
-    private var input: Writer? = null
-
-    @Volatile
     private var runningLink: String? = null
 
     @Volatile
     private var appContext: Context? = null
 
-    /**
-     * Counts [stop] calls. A start that sees it move was let go while it waited (the
-     * user turned the VPN off): it ends at once, even if the stop came in before its
-     * process was there to be stopped.
-     */
-    private val stops = AtomicInteger(0)
+    // Reserve before dispatch so a queued start cannot undo a later stop. Only
+    // the owner may tear down a child, including cancellation on the return hop.
+    private val requests = AtomicLong()
+    private var owner = 0L
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -103,12 +103,15 @@ object OpenFluxRunner {
      * and an exit serves one client): a page through [PORT] then goes through that very
      * exit, which is how a running OpenFlux server is measured.
      */
+    @Synchronized
     fun runs(link: String): Boolean = link.isNotBlank() && link == runningLink && isRunning()
 
     /** The helper runs on [link] and its carriers reach the exit: [start] has nothing to do. */
+    @Synchronized
     fun connectedOn(link: String): Boolean = runs(link) && _status.value is Status.Connected
 
     /** The helper runs on [link] and waits for a check to be passed in the browser. */
+    @Synchronized
     fun waitsForCheck(link: String): Boolean = runs(link) && _status.value is Status.Captcha
 
     /**
@@ -116,14 +119,50 @@ object OpenFluxRunner {
      * on the way stretches the wait while the user passes it. Already running for the
      * same link and connected: nothing to do.
      */
-    suspend fun start(context: Context, link: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun start(context: Context, link: String): Result<Unit> {
+        currentCoroutineContext().ensureActive()
+        val ticket = requests.incrementAndGet()
+        var keep = false
+        var reused = false
+        try {
+            val result = withContext(Dispatchers.IO) {
+                synchronized(this@OpenFluxRunner) {
+                    ensureActive()
+                    checkRequest(ticket)
+                    if (connectedOn(link)) {
+                        owner = ticket
+                        reused = true
+                        return@withContext Result.success(Unit)
+                    }
+                    shutdown()
+                    ensureActive()
+                    checkRequest(ticket)
+                    owner = ticket
+                    val launched = launch(context, link, ticket)
+                    if (launched.isFailure) return@withContext launched
+                }
+                awaitConnection(ticket)
+            }
+            currentCoroutineContext().ensureActive()
+            checkRequest(ticket)
+            keep = result.isSuccess
+            return result
+        } finally {
+            if (!keep && !reused) withContext(NonCancellable + Dispatchers.IO) {
+                synchronized(this@OpenFluxRunner) { if (owner == ticket) shutdown() }
+            }
+        }
+    }
+
+    private fun checkRequest(ticket: Long) {
+        if (requests.get() != ticket) throw CancellationException("OpenFlux start superseded")
+    }
+
+    private fun launch(context: Context, link: String, ticket: Long): Result<Unit> {
         appContext = context.applicationContext
-        if (connectedOn(link)) return@withContext Result.success(Unit)
-        stop()
-        val ticket = stops.get()
         val exe = binary(context)
         if (!exe.canExecute()) {
-            return@withContext Result.failure(
+            return Result.failure(
                 IllegalStateException(context.getString(R.string.servers_openflux_not_in_build))
             )
         }
@@ -134,115 +173,92 @@ object OpenFluxRunner {
                 .apply { environment()["TMPDIR"] = context.cacheDir.absolutePath }
                 .start()
         }.getOrElse {
-            return@withContext Result.failure(
+            return Result.failure(
                 IllegalStateException(context.getString(R.string.servers_openflux_start_failed, it.message.orEmpty()), it)
             )
         }
         process = started
         runningLink = link
         _status.value = Status.Starting
-        input = started.outputStream.bufferedWriter().also { writer ->
-            val request = JsonObject().apply {
+        readEvents(started)
+        readLog(started)
+        checkRequest(ticket)
+        try {
+            started.sendLine(JsonObject().apply {
                 addProperty("link", link)
                 addProperty("listen", "127.0.0.1:$PORT")
                 addProperty("dataDir", dataDir.absolutePath)
                 addProperty("debug", if (BuildConfig.DEBUG) 2 else 0)
-            }
-            writer.write(request.toString())
-            writer.write("\n")
-            writer.flush()
+            })
+        } catch (e: IOException) {
+            return Result.failure(IllegalStateException(text(R.string.servers_openflux_stopped_on_start), e))
         }
-        readEvents(started)
-        readLog(started)
+        return Result.success(Unit)
+    }
 
-        var deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS
-        var outcome: Result<Unit>? = null
-        while (outcome == null) {
-            if (stops.get() != ticket) {
-                // Stopped from outside meanwhile; the process may have come up after that.
-                if (process === started) stop() else runCatching { started.destroy() }
-                return@withContext Result.failure(
-                    IllegalStateException(context.getString(R.string.servers_openflux_stopped_on_start))
-                )
+    private suspend fun awaitConnection(ticket: Long): Result<Unit> {
+        val start = System.nanoTime()
+        var limit = CONNECT_TIMEOUT_MS
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            synchronized(this) {
+                checkRequest(ticket)
+                val state = _status.value
+                if (state is Status.Failed) return Result.failure(IllegalStateException(state.message))
+                if (!isRunning()) {
+                    return Result.failure(IllegalStateException(text(R.string.servers_openflux_stopped_on_start)))
+                }
+                val elapsed = (System.nanoTime() - start) / 1_000_000
+                if (state is Status.Captcha && limit == CONNECT_TIMEOUT_MS) limit = elapsed + CAPTCHA_TIMEOUT_MS
+                if (elapsed >= limit) {
+                    val id = if (state is Status.Captcha) R.string.servers_openflux_check_failed
+                    else R.string.servers_openflux_timeout
+                    return Result.failure(IllegalStateException(text(id)))
+                }
+                if (state is Status.Connected) return Result.success(Unit)
             }
-            val now = System.currentTimeMillis()
-            when (val s = _status.value) {
-                is Status.Connected -> outcome = Result.success(Unit)
-                is Status.Failed -> outcome = Result.failure(IllegalStateException(s.message))
-                is Status.Captcha -> deadline = maxOf(deadline, now + CAPTCHA_TIMEOUT_MS)
-                else -> Unit
-            }
-            if (outcome != null) break
-            outcome = when {
-                !started.isAlive && _status.value !is Status.Failed ->
-                    Result.failure(IllegalStateException(context.getString(R.string.servers_openflux_stopped_on_start)))
-
-                now > deadline -> Result.failure(
-                    IllegalStateException(
-                        context.getString(
-                            if (_status.value is Status.Captcha) {
-                                R.string.servers_openflux_check_failed
-                            } else {
-                                R.string.servers_openflux_timeout
-                            }
-                        )
-                    )
-                )
-
-                else -> null
-            }
-            if (outcome == null) delay(200)
+            delay(200)
         }
-        val result = outcome
-            ?: Result.failure(IllegalStateException(context.getString(R.string.servers_openflux_not_connected)))
-        if (result.isFailure) stop()
-        result
     }
 
     /** Stops the helper: closing its stdin lets it shut the proxy down cleanly first. */
     fun stop() {
-        stops.incrementAndGet()
-        val p = process ?: return
+        val ticket = requests.incrementAndGet()
+        synchronized(this) { if (owner < ticket) shutdown() }
+    }
+
+    private fun shutdown() {
+        val p = process
         process = null
         runningLink = null
-        runCatching { input?.close() }
-        input = null
-        runCatching {
-            if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                p.destroy()
-                if (!p.waitFor(1000, TimeUnit.MILLISECONDS)) p.destroyForcibly()
-            }
-        }
-        clearCaptchaNotice()
+        if (p != null) clearCaptchaNotice()
         _status.value = Status.Idle
+        p?.stopHelper()
     }
 
     /** The Cookie header of the passed captcha page. Still refused, it is asked again. */
     fun submitCookies(cookies: String) {
         command("cookies", "cookies", cookies)
-        if (_status.value is Status.Captcha) _status.value = Status.Starting
-        clearCaptchaNotice()
     }
 
     fun cancelCaptcha() {
         command("cancelCaptcha", null, null)
-        if (_status.value is Status.Captcha) _status.value = Status.Starting
-        clearCaptchaNotice()
     }
 
+    @Synchronized
     private fun command(name: String, key: String?, value: String?) {
-        val writer = input ?: return
-        runCatching {
-            val cmd = JsonObject().apply {
+        val child = process ?: return
+        if (_status.value !is Status.Captcha || owner != requests.get()) return
+        try {
+            child.sendLine(JsonObject().apply {
                 addProperty("cmd", name)
                 if (key != null) addProperty(key, value)
-            }
-            synchronized(writer) {
-                writer.write(cmd.toString())
-                writer.write("\n")
-                writer.flush()
-            }
+            })
+            _status.value = Status.Starting
+        } catch (_: IOException) {
+            _status.value = Status.Failed(text(R.string.servers_openflux_stopped))
         }
+        clearCaptchaNotice()
     }
 
     private fun readEvents(p: Process) = Thread({
@@ -250,14 +266,17 @@ object OpenFluxRunner {
             p.inputStream.bufferedReader().forEachLine { line ->
                 val e = runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull()
                     ?: return@forEachLine
-                if (process !== p) return@forEachLine
-                onEvent(e)
+                synchronized(this@OpenFluxRunner) {
+                    if (process === p && _status.value !is Status.Failed) onEvent(e)
+                }
             }
         }
         // The helper is gone. When nobody stopped it, that is a failure (its own error
         // event, if it sent one, says more).
-        if (process === p && _status.value !is Status.Failed) {
-            _status.value = Status.Failed(text(R.string.servers_openflux_stopped))
+        synchronized(this@OpenFluxRunner) {
+            if (process === p && _status.value !is Status.Failed) {
+                _status.value = Status.Failed(text(R.string.servers_openflux_stopped))
+            }
         }
     }, "openflux-events").apply { isDaemon = true }.start()
 

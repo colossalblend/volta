@@ -11,4 +11,6 @@
     <string name="network_open_settings">الإعدادات</string>
     <string name="network_connect_airplane">لا يوجد إنترنت: وضع الطيران مفعّل. لن تعمل VPN</string>
     <string name="network_connect_none">لا يوجد إنترنت — لا يمكن لـ VPN الاتصال</string>
+    <string name="network_captive_title">يلزم تسجيل الدخول إلى الشبكة</string>
+    <string name="network_captive_text">سجّل الدخول إلى هذه الشبكة من إعدادات Android ثم حاول الاتصال بشبكة VPN مجددًا.</string>
 </resources>

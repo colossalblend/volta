@@ -89,8 +89,7 @@ interface ServerDao {
     /**
      * Swaps a subscription's server set atomically and repairs the selection:
      * merged rows keep their ids, so a still-present selected node survives; if the
-     * selected node disappeared, the first node of the same subscription takes over
-     * instead of leaving the app with nothing to connect to.
+     * selected node disappeared, only a non-balancer may take over automatically.
      */
     @Transaction
     suspend fun replaceSubscription(subId: Long, entities: List<ServerEntity>) {
@@ -98,7 +97,7 @@ interface ServerDao {
         deleteBySubscription(subId)
         insertAll(entities)
         if (previouslySelected?.subscriptionId == subId && getSelected() == null) {
-            getBySubscription(subId).firstOrNull()?.let { selectServer(it.id) }
+            getBySubscription(subId).firstOrNull { it.role != ServerRole.AUTO }?.let { selectServer(it.id) }
         }
     }
 

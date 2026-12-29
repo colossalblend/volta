@@ -5,6 +5,8 @@
     <string name="network_airplane_title">Нет интернета: включён режим полёта</string>
     <string name="network_airplane_text">VPN работать не будет. Выключите режим полёта или подключитесь к Wi-Fi.</string>
     <string name="network_none_title">Нет интернета</string>
+    <string name="network_captive_title">Требуется вход в сеть</string>
+    <string name="network_captive_text">Войдите в сеть в настройках Android, затем повторите подключение к VPN.</string>
     <string name="network_none_text">VPN не сможет подключиться. Включите Wi-Fi или мобильный интернет.</string>
     <string name="network_weak_title">Мобильный интернет слишком слабый</string>
     <string name="network_weak_text">2G или нет сигнала: VPN может не работать. Поможет Wi-Fi или место, где связь лучше.</string>

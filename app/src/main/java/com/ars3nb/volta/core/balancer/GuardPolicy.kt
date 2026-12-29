@@ -68,16 +68,20 @@ object GuardPolicy {
         return if (carriers.any { it.isNotEmpty() && it != "direct" }) SLOW_ABS_OPENFLUX_MS else SLOW_ABS_MS
     }
 
-    /** The tunnel itself is slow (or silent) when a site through it takes this long. */
-    fun tunnelConfirmsSlow(tunnelMs: Long): Boolean = tunnelMs < 0 || tunnelMs >= SLOW_TUNNEL_MS
+    /** A missing sample cannot corroborate a slow ping for an optional switch. */
+    fun tunnelConfirmsSlow(tunnelMs: Long): Boolean = tunnelMs >= SLOW_TUNNEL_MS
 
     // -------------------------------------------------------------- traffic
 
-    /** This much downloaded through the exit since the last check proves it carries data. */
+    /** Passive evidence to defer optional work, never a successful exit probe. */
     const val ALIVE_BYTES = 48 * 1024L
 
     fun trafficProvesAlive(downloadedSinceLastCheck: Long): Boolean =
         downloadedSinceLastCheck >= ALIVE_BYTES
+
+    /** One snapshot of the service's two-second sample. It owns any upload stall. */
+    internal fun defer(serviceBusy: Boolean, upPerSecond: Long, downPerSecond: Long): Boolean =
+        serviceBusy || upPerSecond > 0 || downPerSecond >= ALIVE_BYTES / 2
 
     // ------------------------------------------------------------- schedule
 
@@ -98,6 +102,40 @@ object GuardPolicy {
      * one expensive step, so it waits for a better moment on a low battery.
      */
     fun fullAllowed(batteryLow: Boolean, charging: Boolean): Boolean = charging || !batteryLow
+
+    /** One connected exit. Only the guard collector updates these elapsed times. */
+    internal class Schedule(started: Long) {
+        private var lastCheck = started
+        private var lastFull = started
+        private var offlineAt: Long? = null
+        private var resume = false
+
+        fun pause() {
+            resume = true
+            offlineAt = null
+        }
+
+        fun offline(now: Long) {
+            offlineAt = now
+            resume = true
+        }
+
+        fun waitMs(now: Long, interval: Long): Long {
+            // Screen flapping must not turn a wake-up into a probe per broadcast.
+            val due = offlineAt?.let { it + interval } ?: (lastCheck + if (resume) 30_000L else interval)
+            return (due - now).coerceAtLeast(0L)
+        }
+
+        fun fullDue(now: Long, saver: Boolean): Boolean =
+            !resume && now - lastFull >= (if (saver) 30 else 15) * 60_000L
+
+        fun checked(now: Long, full: Boolean) {
+            lastCheck = now
+            if (full) lastFull = now
+            offlineAt = null
+            resume = false
+        }
+    }
 
     // ------------------------------------------------------------- flapping
 

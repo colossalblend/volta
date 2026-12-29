@@ -11,4 +11,6 @@
     <string name="network_open_settings">Ajustes</string>
     <string name="network_connect_airplane">Sin internet: el modo avión está activado. La VPN no funcionará</string>
     <string name="network_connect_none">Sin internet — la VPN no podrá conectarse</string>
+    <string name="network_captive_title">Debes iniciar sesión en la red</string>
+    <string name="network_captive_text">Inicia sesión en esta red desde los ajustes de Android y vuelve a intentar conectarte a la VPN.</string>
 </resources>

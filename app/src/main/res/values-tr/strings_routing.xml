@@ -190,4 +190,16 @@
         <item quantity="one">%1$d site</item>
         <item quantity="other">%1$d site</item>
     </plurals>
+    <string name="routing_include_empty">Bağlanmadan önce en az bir yüklü uygulama seçin.</string>
+    <string name="routing_bypass_filters">VPN dışındaki uygulamalar VPN filtrelerini de atlar.</string>
+    <string name="routing_ad_exception">VPN üzerinden reklamlara izin ver</string>
+    <string name="routing_preview_partial">Bu önizleme tüm kuralları değerlendiremez.</string>
+    <string name="routing_rule_conflict">Birden fazla kural eşleşiyor. Sonucu kuralların önceliği belirler.</string>
+    <string name="routing_geo_last_download">Son GeoIP / GeoSite indirmesi: %1$s</string>
+    <string name="routing_geo_rollback">Önceki GeoIP / GeoSite verilerini geri yükle</string>
+    <string name="routing_geo_confirm">“%1$s” için önceki yerel veriler geri yüklensin mi? Yalnızca bu aboneliğin GeoIP ve GeoSite dosyaları değişir. Sunucular ve kurallar aynı kalır.</string>
+    <string name="routing_geo_working">Yerel veriler geri yükleniyor…</string>
+    <string name="routing_geo_restored">Yerel veriler geri yüklendi. Yönlendirme değişikliklerini uygulayın veya yeniden bağlanın.</string>
+    <string name="routing_geo_unavailable">Yerel veriler geri yüklenemedi. Kullanılabilir bir önceki kopya olmayabilir.</string>
+    <string name="routing_geo_unknown">Geri yükleme sonucu doğrulanamadı.</string>
 </resources>

@@ -28,12 +28,15 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ars3nb.volta.R
+import com.ars3nb.volta.core.gemini.GeminiAccess
+import com.ars3nb.volta.core.gemini.GeminiPath
 import com.ars3nb.volta.core.gemini.GeminiProbe
 import com.ars3nb.volta.core.gemini.GeminiReason
 import com.ars3nb.volta.core.gemini.GeminiResult
@@ -104,7 +109,7 @@ private fun homeVerdict(status: GeminiStatus): String = stringResource(
 @Composable
 private fun reasonText(result: GeminiResult): String? = when (result.reason) {
     GeminiReason.NETWORK, GeminiReason.TIMEOUT -> stringResource(R.string.gemini_reason_no_answer)
-    GeminiReason.CAPTCHA, GeminiReason.FORBIDDEN -> stringResource(R.string.gemini_reason_blocked)
+    GeminiReason.FORBIDDEN -> stringResource(R.string.gemini_reason_blocked)
     GeminiReason.CONSENT -> stringResource(R.string.gemini_reason_consent)
     GeminiReason.HTTP_ERROR -> stringResource(R.string.gemini_reason_http, result.httpCode)
     GeminiReason.UNRECOGNIZED -> stringResource(R.string.gemini_reason_unrecognized)
@@ -161,7 +166,11 @@ private fun GeminiPill(shown: GeminiShown, home: Boolean, modifier: Modifier = M
             }
         } else {
             val region = regionText(result)
-            val words = if (home) homeVerdict(result.status) else verdict(result.status)
+            val words = when (result.reason) {
+                GeminiReason.STALE -> stringResource(R.string.gemini_stale)
+                GeminiReason.SIGN_IN, GeminiReason.CAPTCHA, GeminiReason.CONSENT -> stringResource(R.string.gemini_challenge)
+                else -> if (home) homeVerdict(result.status) else verdict(result.status)
+            }
             StatusPill(
                 text = if (region != null && result.status != GeminiStatus.BLOCKED_OR_ERROR) {
                     "$words · $region"
@@ -186,12 +195,16 @@ fun GeminiSheetRow(server: ServerEntity, vm: GeminiViewModel) {
     val results by vm.results.collectAsStateWithLifecycle()
     val running by vm.running.collectAsStateWithLifecycle()
     val liveId by vm.liveServerId.collectAsStateWithLifecycle()
-    val route = remember(server, liveId) { vm.routeFor(server) }
-    if (route == GeminiProbe.Route.NONE) return
+    val access by vm.access.collectAsStateWithLifecycle()
+    val route = remember(server, liveId, access) { vm.routeFor(server) }
+    if (route == GeminiProbe.Route.NONE) {
+        DirectComparison(vm, access, running)
+        return
+    }
 
     val result = results[server.id]
     val busy = server.id in running
-    val canCheck = route != GeminiProbe.Route.ONLY_WHEN_CONNECTED
+    val canCheck = access != null && route != GeminiProbe.Route.ONLY_WHEN_CONNECTED
     val scheme = MaterialTheme.colorScheme
     val ink = if (canCheck) scheme.onSurface else scheme.onSurfaceVariant
     val still = rememberReducedMotion()
@@ -202,7 +215,7 @@ fun GeminiSheetRow(server: ServerEntity, vm: GeminiViewModel) {
                 .fillMaxWidth()
                 .focusRing(SmallShape, outset = RowFocusOutset)
                 .clip(SmallShape)
-                .clickable(enabled = canCheck && !busy) { vm.check(server.id) }
+                .clickable(enabled = canCheck && running.isEmpty()) { vm.check(server.id) }
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -230,7 +243,12 @@ fun GeminiSheetRow(server: ServerEntity, vm: GeminiViewModel) {
             Column(Modifier.padding(start = 62.dp, end = 8.dp, bottom = 8.dp)) {
                 GeminiPill(GeminiShown(result, busy), home = false)
                 if (!busy && result != null) {
-                    val detail = listOfNotNull(reasonText(result), checkedAgo(result.checkedAt))
+                    val path = when (result.path) {
+                        GeminiPath.TUNNEL -> stringResource(R.string.gemini_path_tunnel)
+                        GeminiPath.OWN_CORE -> stringResource(R.string.gemini_path_core)
+                        else -> null
+                    }
+                    val detail = listOfNotNull(path, checkedAgo(result.checkedAt), reasonText(result))
                     if (detail.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
                         Hint(detail.joinToString(" · "))
@@ -238,7 +256,29 @@ fun GeminiSheetRow(server: ServerEntity, vm: GeminiViewModel) {
                 }
             }
         }
+        DirectComparison(vm, access, running)
     }
+}
+
+@Composable
+private fun DirectComparison(vm: GeminiViewModel, access: GeminiAccess?, running: Set<Long>) {
+    if (access == null || !access.canCompare) return
+    val pending = remember { mutableStateOf<GeminiAccess?>(null) }
+    val result by vm.directResult.collectAsStateWithLifecycle()
+    val title = stringResource(R.string.gemini_direct)
+    Column(Modifier.padding(start = 62.dp, end = 8.dp)) {
+        TextButton(onClick = { pending.value = access }, enabled = running.isEmpty()) { Text(title) }
+        if (0L in running || result != null) {
+            GeminiPill(GeminiShown(result, 0L in running), home = false)
+            if (running.isEmpty()) result?.let { checkedAgo(it.checkedAt)?.let { time -> Hint(time) } }
+        }
+    }
+    if (pending.value === access) AlertDialog(
+        onDismissRequest = { pending.value = null },
+        title = { Text(title) }, text = { Text(stringResource(R.string.gemini_direct_warning)) },
+        confirmButton = { TextButton(onClick = { pending.value = null; vm.checkDirect(access) }) { Text(title) } },
+        dismissButton = { TextButton(onClick = { pending.value = null }) { Text(stringResource(R.string.routing_cancel)) } }
+    )
 }
 
 /**

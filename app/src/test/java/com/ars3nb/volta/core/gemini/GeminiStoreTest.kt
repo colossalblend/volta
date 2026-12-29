@@ -9,6 +9,18 @@ import org.junit.Test
 class GeminiStoreTest {
 
     @Test
+    fun historyKeepsTimeAndRouteButCannotProveAccessAfterRestart() {
+        val measured = GeminiResult(GeminiStatus.UNSUPPORTED_REGION, GeminiReason.NOT_AVAILABLE_TEXT,
+            checkedAt = 100, measuredAtMs = 50, path = GeminiPath.TUNNEL)
+        val json = GeminiChecks.encode(mapOf(1L to measured, 2L to measured.copy(path = GeminiPath.DIRECT),
+            3L to measured.copy(checkedAt = 101)), now = 100)
+        val history = GeminiChecks.decode(json)
+        assertEquals(setOf(1L), history.keys)
+        assertEquals(measured.copy(measuredAtMs = null), history[1L])
+        assertTrue(!history.getValue(1L).isFresh(51, 100))
+    }
+
+    @Test
     fun verdictsSurviveARoundTrip() {
         val now = 1_700_000_000_000L
         val results = mapOf(
@@ -50,5 +62,6 @@ class GeminiStoreTest {
         assertEquals(23456, inbound.get("port").asInt)
         // The proxy stays first: with no routing, the first outbound takes everything.
         assertEquals("proxy", config.getAsJsonArray("outbounds")[0].asJsonObject.get("tag").asString)
+        assertEquals(1, config.getAsJsonArray("outbounds").size())
     }
 }

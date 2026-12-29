@@ -7,14 +7,26 @@ import com.ars3nb.volta.R
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
-import java.io.Writer
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Protocols the Xray core cannot speak — AmneziaWG (1.x, 2.x, 3.x) and Hysteria v1, plus
@@ -49,15 +61,22 @@ object ProxyHelper {
     var available: Boolean = true
         private set
 
-    @Volatile
-    private var process: Process? = null
+    private class Session(val spec: Spec, val process: Process) {
+        @Volatile var ready = false
+    }
 
     @Volatile
-    private var input: Writer? = null
+    private var session: Session? = null
+
+    val running: Spec? get() = session?.takeIf { it.ready }?.spec
+
+    // Same credentials always take the same slot. Never start a second AWG
+    // client for a live session, even while the first one is starting.
+    private val probeSlots = Array(8) { Mutex() }
+    private val probes = mutableMapOf<Spec, Process>()
 
     @Volatile
-    var running: Spec? = null
-        private set
+    private var probeEpoch = Any()
 
     private var nativeDir: String = ""
 
@@ -67,116 +86,163 @@ object ProxyHelper {
         available = binary().canExecute()
     }
 
-    fun isRunning(): Boolean = process?.isAlive == true
+    fun isRunning(): Boolean = session?.let { it.ready && it.process.isAlive } == true
 
     /**
      * Starts the helper for [spec] and waits until its proxy listens. Already running
      * for the same server: nothing to do. [context] gives the error texts their language.
      */
-    @Synchronized
     fun start(context: Context, spec: Spec): Result<Unit> {
-        if (spec == running && isRunning()) return Result.success(Unit)
-        stop()
-        val exe = binary()
-        if (!exe.canExecute()) {
-            return Result.failure(
-                IllegalStateException(context.getString(R.string.home_helper_not_in_build, label(spec)))
-            )
+        val started = synchronized(this) {
+            if (spec == running && isRunning()) return Result.success(Unit)
+            stopSession()
+            probes.remove(spec)?.stopHelper(graceful = false)
+            val exe = binary()
+            if (!exe.canExecute()) {
+                return Result.failure(IllegalStateException(context.getString(R.string.home_helper_not_in_build, label(spec))))
+            }
+            val child = runCatching { launch(exe) }.getOrElse {
+                return Result.failure(IllegalStateException(
+                    context.getString(R.string.home_helper_launch_failed, label(spec), it.message.orEmpty()), it
+                ))
+            }
+            Session(spec, child).also { session = it }
         }
-        val started = runCatching { launch(exe) }.getOrElse {
-            return Result.failure(
-                IllegalStateException(
-                    context.getString(R.string.home_helper_launch_failed, label(spec), it.message.orEmpty()),
-                    it
-                )
-            )
+        try {
+            val child = started.process
+            readLog(child)
+            if (session !== started) throw CancellationException("Helper start superseded")
+            child.sendLine(JsonObject().apply {
+                addProperty("kind", spec.kind)
+                addProperty("config", spec.config)
+                addProperty("listen", "127.0.0.1:$PORT")
+            })
+            val first = firstEvent(child, START_TIMEOUT_MS)
+            synchronized(this) {
+                if (session !== started) throw CancellationException("Helper start superseded")
+                if (first?.str("event") != "ready" || !child.isAlive) {
+                    val why = first?.str("message")?.takeIf { it.isNotBlank() } ?: context.getString(
+                        if (first == null) R.string.home_helper_no_answer else R.string.home_helper_stopped
+                    )
+                    return Result.failure(IllegalStateException("${label(spec)}: $why"))
+                }
+                started.ready = true
+                return Result.success(Unit)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("Helper start interrupted")
+        } catch (e: IOException) {
+            if (session !== started) throw CancellationException("Helper start superseded")
+            return Result.failure(IllegalStateException(context.getString(R.string.home_helper_stopped), e))
+        } finally {
+            synchronized(this) {
+                if (session === started && !started.ready) stopSession()
+            }
         }
-        val writer = started.outputStream.bufferedWriter()
-        val request = JsonObject().apply {
-            addProperty("kind", spec.kind)
-            addProperty("config", spec.config)
-            addProperty("listen", "127.0.0.1:$PORT")
-        }
-        runCatching {
-            writer.write(request.toString())
-            writer.write("\n")
-            writer.flush()
-        }
-        readLog(started)
-        val first = firstEvent(started, START_TIMEOUT_MS)
-        if (first?.str("event") != "ready") {
-            runCatching { writer.close() }
-            started.destroy()
-            val why = first?.str("message")?.takeIf { it.isNotBlank() }
-                ?: context.getString(
-                    if (first == null) R.string.home_helper_no_answer else R.string.home_helper_stopped
-                )
-            return Result.failure(IllegalStateException("${label(spec)}: $why"))
-        }
-        process = started
-        input = writer
-        running = spec
-        return Result.success(Unit)
     }
 
-    /** Stops the helper: closing its stdin lets it shut the proxy down cleanly. */
+    private fun stopSession() {
+        val previous = session ?: return
+        session = null
+        previous.process.stopHelper(graceful = previous.ready)
+    }
+
     @Synchronized
     fun stop() {
-        val p = process ?: return
-        process = null
-        running = null
-        runCatching { input?.close() }
-        input = null
-        runCatching {
-            if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                p.destroy()
-                if (!p.waitFor(1000, TimeUnit.MILLISECONDS)) p.destroyForcibly()
-            }
-        }
+        probeEpoch = Any()
+        stopSession()
+        probes.values.forEach { it.stopHelper(graceful = false) }
+        probes.clear()
     }
 
-    /**
-     * Round trip to [url] through the server, in ms; -1 when it doesn't answer. The
-     * server the tunnel runs on is measured through the running helper: a second
-     * AmneziaWG client with the same keys would steal the live session.
-     */
-    suspend fun probe(spec: Spec, url: String, timeoutMs: Long): Long = withContext(Dispatchers.IO) {
-        if (spec == running && isRunning()) return@withContext probeLive(url, timeoutMs)
-        val exe = binary()
-        if (!exe.canExecute()) return@withContext -1L
-        val p = runCatching { launch(exe) }.getOrNull() ?: return@withContext -1L
+    /** Queueing and the helper's own startup are part of the probe budget. */
+    suspend fun probe(spec: Spec, url: String, timeoutMs: Long): Long {
+        val epoch = probeEpoch
+        val slot = probeSlots[(spec.hashCode() and Int.MAX_VALUE) % probeSlots.size]
+        return withTimeoutOrNull(timeoutMs) {
+            slot.withLock {
+                withContext(Dispatchers.IO) { probeOnce(spec, url, timeoutMs, epoch) }
+            }
+        } ?: -1L
+    }
+
+    private suspend fun probeOnce(spec: Spec, url: String, timeoutMs: Long, epoch: Any): Long {
+        val context = currentCoroutineContext()
+        val live: Session?
+        val child: Process
+        synchronized(this) {
+            context.ensureActive()
+            if (epoch !== probeEpoch) throw CancellationException("Helper stopped")
+            live = session?.takeIf { it.spec == spec && it.process.isAlive }
+            if (live != null) {
+                if (!live.ready) throw CancellationException("Helper starting")
+                child = live.process
+            } else {
+                val exe = binary()
+                if (!exe.canExecute()) return -1L
+                child = runCatching { launch(exe) }.getOrNull() ?: return -1L
+                probes[spec] = child
+            }
+        }
+        if (live != null) {
+            val delay = probeLive(url, timeoutMs)
+            if (session !== live || !child.isAlive) throw CancellationException("Helper changed")
+            return delay
+        }
         try {
-            p.outputStream.bufferedWriter().use { w ->
-                val request = JsonObject().apply {
-                    addProperty("kind", spec.kind)
-                    addProperty("config", spec.config)
-                    addProperty("probe", url)
-                    addProperty("timeoutMs", timeoutMs)
+            val event = try {
+                runInterruptible {
+                    readLog(child)
+                    child.sendLine(JsonObject().apply {
+                        addProperty("kind", spec.kind)
+                        addProperty("config", spec.config)
+                        addProperty("probe", url)
+                        addProperty("timeoutMs", timeoutMs)
+                    })
+                    child.outputStream.close()
+                    firstEvent(child, timeoutMs)
                 }
-                w.write(request.toString())
-                w.write("\n")
+            } catch (_: IOException) {
+                null
             }
-            readLog(p)
-            val event = firstEvent(p, timeoutMs + 3_000)
-            if (event?.str("event") == "delay") event.get("ms")?.asLong ?: -1L else -1L
-        } catch (_: Exception) {
-            -1L
+            synchronized(this) {
+                if (probes[spec] !== child) throw CancellationException("Probe superseded")
+            }
+            return if (event?.str("event") == "delay") event.get("ms")?.asLong ?: -1L else -1L
         } finally {
-            p.destroy()
+            synchronized(this) {
+                if (probes[spec] === child) {
+                    probes.remove(spec)
+                    child.stopHelper(graceful = false)
+                }
+            }
         }
     }
 
-    private fun probeLive(url: String, timeoutMs: Long): Long {
+    private suspend fun probeLive(url: String, timeoutMs: Long): Long {
+        val request = runCatching { Request.Builder().url(url).build() }.getOrNull() ?: return -1L
         val client = OkHttpClient.Builder()
             .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", PORT)))
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
             .retryOnConnectionFailure(false)
             .build()
         val start = System.nanoTime()
-        return runCatching {
-            client.newCall(Request.Builder().url(url).head().build()).execute().use { }
-            ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1)
-        }.getOrDefault(-1L)
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resume(-1L)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val ok = response.use {
+                        it.isSuccessful && (request.url.encodedPath != "/generate_204" || it.code == 204)
+                    }
+                    continuation.resume(if (ok) ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1) else -1L)
+                }
+            })
+        }
     }
 
     private fun launch(exe: File): Process =

@@ -30,6 +30,13 @@
     <string name="servers_sort_fastest">Алдымен жылдамдары</string>
     <string name="servers_sort_name">Атауы бойынша</string>
     <string name="servers_sort_subscription">Жазылым бойынша</string>
+    <string name="servers_sort_stability">Алдымен тұрақтылары</string>
+    <string name="servers_filter_ai">ЖИ белгісі бар</string>
+    <string name="servers_filter_no_ai">ЖИ белгісі жоқ</string>
+    <string name="servers_filter_gaming">Ойындар</string>
+    <string name="servers_filter_gemini">Gemini</string>
+    <string name="servers_filter_protocol">Хаттама</string>
+    <string name="servers_filter_transport">Тасымалдау</string>
 
     <!-- Server rows, country cards, subscription cards, the network card -->
     <string name="servers_row_actions">Сервер әрекеттері</string>

@@ -11,4 +11,6 @@
     <string name="network_open_settings">Ayarlar</string>
     <string name="network_connect_airplane">İnternet yoxdur: uçuş rejimi aktivdir. VPN işləməyəcək</string>
     <string name="network_connect_none">İnternet yoxdur — VPN qoşula bilməyəcək</string>
+    <string name="network_captive_title">Şəbəkəyə giriş tələb olunur</string>
+    <string name="network_captive_text">Android ayarlarında bu şəbəkəyə daxil olun və VPN-ə yenidən qoşulmağa çalışın.</string>
 </resources>

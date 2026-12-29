@@ -1,4 +1,4 @@
-name: Android beta recovery
+name: Android beta integration
 on:
   push:
     branches: [work/volta-ping]
@@ -24,9 +24,15 @@ jobs:
           "$sdkmanager" 'platforms;android-37' || "$sdkmanager" 'platforms;android-37.0'
           python .github/scripts/recovery.py prepare
       - name: Test and build Android ping fix with recovery core
+        env:
+          VOLTA_CONFIG_DUMP: ${{ runner.temp }}/configs
         run: |
           GITHUB_RUN_NUMBER=$((140 + GITHUB_RUN_NUMBER)) ./gradlew --no-build-cache --no-configuration-cache \
             '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testGithubDebugUnitTest :app:assembleGithubDebug :app:assembleGithubRelease
+      - name: Check generated configs and exercise local exit through pinned Xray
+        env:
+          VOLTA_CONFIG_DUMP: ${{ runner.temp }}/configs
+        run: python .github/scripts/exit_check.py
       - name: Compare signer, package, native binaries and routing assets
         run: python .github/scripts/recovery.py package
       - uses: actions/upload-artifact@v5

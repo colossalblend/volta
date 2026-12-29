@@ -176,7 +176,7 @@ private fun ThreeGroupSelector(
                             .clip(RoundedCornerShape(16.dp))
                             .semantics { this.selected = selected }
                             .clickable(role = Role.Tab) {
-                                if (!selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelect(option)
                             }
                     ) {
@@ -240,12 +240,9 @@ private fun HomeOnlySelector(
                     )
                     .semantics { this.selected = auto }
                     .clickable(role = Role.Tab) {
-                        // Home+LTE is stored: it runs as Home now and picks LTE up by
-                        // itself the day the provider adds LTE servers.
-                        if (!auto) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(ConnectMode.AUTO_HOME_LTE)
-                        }
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        // Retrying must not change the stored group when LTE returns.
+                        onSelect(if (auto) mode else ConnectMode.AUTO_HOME_LTE)
                     }
                     .padding(horizontal = 14.dp)
             ) {

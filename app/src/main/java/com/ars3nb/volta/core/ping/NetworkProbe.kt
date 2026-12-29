@@ -1,238 +1,196 @@
 package com.ars3nb.volta.core.ping
 
+import android.os.SystemClock
 import com.ars3nb.volta.data.model.NetworkRegime
 import com.ars3nb.volta.data.model.SiteCategory
 import com.ars3nb.volta.data.model.SiteProbeResult
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CacheControl
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.SocketTimeoutException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import okhttp3.Response
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
+import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
- * Decides what the *local* network currently allows, so the app knows which server
- * group can work here.
- *
- * Six hosts are probed in parallel, each tried DNS → TCP:443 → TCP:80 → HTTPS HEAD →
- * HTTP HEAD, so a host that answers on any layer counts as reachable:
- *
- *  - Home probes — google.com, ars3nb.ru, calculator888.ru. Any of them answering
- *    means the open internet works: [NetworkRegime.OPEN], use Home servers.
- *  - LTE probes — vk.ru, ya.ru, appbank.pw. When only these answer the device sits
- *    behind a mobile whitelist: [NetworkRegime.WHITELIST_ONLY], use LTE servers.
- *
- * Nothing answering means there is no usable network at all, which is reported as
- * [NetworkRegime.BLOCKED] — the caller must not waste a ping sweep on it.
- *
- * This app is excluded from its own tunnel, so the probe describes the real network
- * even while the VPN is up.
+ * Samples the existing control sites on the app's route. These groups are selection
+ * hints only: neither the type of access network nor a working VPN exit can be inferred.
+ * The caller owns route/portal checks and discards results from obsolete attempts.
  */
 class NetworkProbe(
     private val batterySaver: Boolean = true
 ) {
-
-    /** Hosts that only answer on an unrestricted (home) connection. */
     val homeHosts: List<Pair<String, String>> = HOME_HOSTS
-
-    /** Hosts that stay reachable under a mobile-operator whitelist. */
     val lteHosts: List<Pair<String, String>> = LTE_HOSTS
+
+    enum class Observation {
+        SUCCESS, REDIRECT, LOGIN_REQUIRED, HTTP_ERROR, DNS_ERROR, TLS_ERROR, TIMEOUT, IO_ERROR, NO_DATA
+    }
 
     data class Outcome(
         val regime: NetworkRegime,
+        /** Completed samples only. Totals below count configured targets, including unobserved ones. */
         val probes: List<SiteProbeResult>,
         val foreignOk: Int,
         val foreignTotal: Int,
         val localOk: Int,
-        val localTotal: Int
+        val localTotal: Int,
+        /** Start of this measurement on SystemClock.elapsedRealtime; -1 means no known age. */
+        val measuredAtElapsedMs: Long = -1L,
+        val observations: Map<String, Observation> = emptyMap(),
+        val budgetExpired: Boolean = false
     ) {
-        val hasAnyNetwork: Boolean get() = foreignOk > 0 || localOk > 0
+        val portalSuspected: Boolean get() = Observation.LOGIN_REQUIRED in observations.values
+        val hasAnyNetwork: Boolean get() = !portalSuspected && (foreignOk > 0 || localOk > 0)
     }
 
-    /** All six hosts at once: an answer costs the slowest probe, not the sum. */
-    suspend fun run(): Outcome = coroutineScope {
-        val gate = Semaphore(if (batterySaver) 4 else 6)
+    suspend fun run(): Outcome = measure(fast = false)
 
-        val home = homeHosts.map { (host, label) ->
-            async { gate.withPermit { hostProbe(host, label, SiteCategory.FOREIGN) } }
-        }
-        val lte = lteHosts.map { (host, label) ->
-            async { gate.withPermit { hostProbe(host, label, SiteCategory.RU_WHITELIST) } }
-        }
-        val homeResults = home.awaitAll()
-        val lteResults = lte.awaitAll()
-        val homeOk = homeResults.count { it.reachable }
-        val lteOk = lteResults.count { it.reachable }
+    suspend fun runFast(): Outcome = measure(fast = true)
 
-        Outcome(
-            regime = classify(homeOk, lteOk),
-            probes = homeResults + lteResults,
-            foreignOk = homeOk,
-            foreignTotal = homeResults.size,
-            localOk = lteOk,
-            localTotal = lteResults.size
-        )
-    }
-
-    /**
-     * The connect-time variant: answers as soon as the answer is clear instead of
-     * waiting for every probe to time out.
-     *
-     *  - Any Home host answering settles it at once: open internet (typically <0.5 s).
-     *  - LTE hosts answering while no Home host has after [FAST_MIN_WAIT_MS] means a
-     *    whitelist: blocked hosts never answer, so waiting out their whole timeout
-     *    ladder (≈12 s) told us nothing new.
-     *  - Nothing at all: wait for the single attempt per host to finish.
-     *
-     * Probes run in their own scope, so returning early doesn't wait for sockets that
-     * are still blocked in connect().
-     */
-    suspend fun runFast(): Outcome {
-        val started = System.currentTimeMillis()
-        val results = ConcurrentHashMap<String, SiteProbeResult>()
-        val probeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        val all = homeHosts.map { it to SiteCategory.FOREIGN } + lteHosts.map { it to SiteCategory.RU_WHITELIST }
-        val jobs = all.map { (host, category) ->
-            probeScope.launch {
-                results[host.first] = hostProbe(host.first, host.second, category, attempts = 1)
-            }
-        }
-        try {
-            while (true) {
-                val done = results.values
-                if (done.any { it.category == SiteCategory.FOREIGN && it.reachable }) break
-                val lteOk = done.any { it.category == SiteCategory.RU_WHITELIST && it.reachable }
-                if (lteOk && System.currentTimeMillis() - started >= FAST_MIN_WAIT_MS) break
-                if (jobs.all { it.isCompleted }) break
-                delay(40)
-            }
-        } finally {
-            probeScope.cancel()
-        }
-
-        val probes = all.map { (host, category) ->
-            results[host.first] ?: SiteProbeResult(host.first, host.second, category, -1, false)
-        }
-        val homeOk = probes.count { it.category == SiteCategory.FOREIGN && it.reachable }
-        val lteOk = probes.count { it.category == SiteCategory.RU_WHITELIST && it.reachable }
-        return Outcome(
-            regime = classify(homeOk, lteOk),
-            probes = probes,
-            foreignOk = homeOk,
-            foreignTotal = homeHosts.size,
-            localOk = lteOk,
-            localTotal = lteHosts.size
-        )
-    }
-
-    /** Half or more of the endpoints answering counts as "the open internet works". */
     fun isMajority(success: Int, total: Int): Boolean = total > 0 && success * 2 >= total
 
-    // ------------------------------------------------------------------ probing
+    private data class Sample(val site: SiteProbeResult, val observation: Observation)
 
-    private suspend fun hostProbe(
+    private suspend fun measure(fast: Boolean): Outcome = withContext(Dispatchers.IO) {
+        // Share workers across checks, but never borrow sockets from an earlier route.
+        val client = baseClient.newBuilder().connectionPool(ConnectionPool(0, 30, TimeUnit.SECONDS)).build()
+        measure(fast, SystemClock::elapsedRealtime) { request -> head(client.newCall(request)) }
+    }
+
+    internal suspend fun measure(
+        fast: Boolean,
+        now: () -> Long,
+        budgetMs: Long = if (fast) FAST_MIN_WAIT_MS else 2 * FAST_MIN_WAIT_MS,
+        exchange: suspend (Request) -> Int
+    ): Outcome {
+        val started = now()
+        val targets = homeHosts.map { it to SiteCategory.FOREIGN } +
+            lteHosts.map { it to SiteCategory.RU_WHITELIST }
+        val gate = Semaphore(if (batterySaver && !fast) 4 else 6)
+        val samples = mutableMapOf<String, Sample>()
+        // The device may wake up after the budget, before the coroutine timer runs.
+        fun expired() = now() - started >= budgetMs
+
+        val finished = withTimeoutOrNull(budgetMs) {
+            val pending = targets.associate { (target, category) ->
+                val (host, label) = target
+                host to async {
+                    gate.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        if (expired()) null else probe(host, label, category, now, exchange)
+                    }
+                }
+            }.toMutableMap()
+            try {
+                while (pending.isNotEmpty()) {
+                    val sample = select<Sample?> {
+                        pending.values.forEach { task -> task.onAwait { it } }
+                    }
+                    if (sample == null || expired()) return@withTimeoutOrNull false
+                    val host = sample.site.host
+                    pending.remove(host)
+                    samples[host] = sample
+                    if (sample.observation == Observation.LOGIN_REQUIRED) break
+                    // Keep already completed evidence (including a possible 511) before returning early.
+                    if (fast && pending.values.none { it.isCompleted } &&
+                        homeHosts.count { samples[it.first]?.site?.reachable == true } >= MIN_SUCCESSES
+                    ) break
+                }
+                true
+            } finally {
+                pending.values.forEach { it.cancel() }
+            }
+        } ?: false
+        currentCoroutineContext().ensureActive()
+
+        val observations = targets.associate { (target, _) ->
+            target.first to (samples[target.first]?.observation ?: Observation.NO_DATA)
+        }
+        val probes = observations.keys.mapNotNull { samples[it]?.site }
+        val homeOk = probes.count { it.category == SiteCategory.FOREIGN && it.reachable }
+        val lteOk = probes.count { it.category == SiteCategory.RU_WHITELIST && it.reachable }
+        val hint = classify(homeOk, lteOk)
+        // HTTP responses and DNS/TLS failures do not establish that only one group works.
+        val homeSilent = homeHosts.all { (host, _) ->
+            observations[host] == Observation.TIMEOUT || observations[host] == Observation.IO_ERROR
+        }
+        val regime = when {
+            Observation.LOGIN_REQUIRED in observations.values -> NetworkRegime.UNKNOWN
+            hint == NetworkRegime.WHITELIST_ONLY && (!finished || !homeSilent) -> NetworkRegime.UNKNOWN
+            else -> hint
+        }
+        return Outcome(
+            regime, probes, homeOk, homeHosts.size, lteOk, lteHosts.size,
+            measuredAtElapsedMs = started, observations = observations, budgetExpired = !finished
+        )
+    }
+
+    private suspend fun probe(
         host: String,
         label: String,
         category: SiteCategory,
-        attempts: Int = ATTEMPTS
-    ): SiteProbeResult {
-        repeat(attempts) {
-            val ms = hostAttempt(host)
-            if (ms >= 0) return SiteProbeResult(host, label, category, ms, true)
-        }
-        return SiteProbeResult(host, label, category, -1, false)
-    }
-
-    private suspend fun hostAttempt(host: String): Long = withContext(Dispatchers.IO) {
-        if (resolve(host) < 0) return@withContext -1L
-
-        tcp(host, 443).takeIf { it >= 0 }?.let { return@withContext it }
-        tcp(host, 80).takeIf { it >= 0 }?.let { return@withContext it }
-        head("https://$host").takeIf { it >= 0 }?.let { return@withContext it }
-        head("http://$host")
-    }
-
-    // ------------------------------------------------------------------ helpers
-
-    /** DNS on a worker thread: a hung resolver otherwise blocks past every timeout. */
-    private fun resolve(host: String): Long {
-        val start = System.nanoTime()
-        return try {
-            dnsExecutor.submit<InetAddress> { InetAddress.getByName(host) }
-                .get(DNS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            elapsed(start)
-        } catch (_: TimeoutException) {
-            -1L
-        } catch (_: Exception) {
-            -1L
-        }
-    }
-
-    private fun tcp(host: String, port: Int): Long {
-        val start = System.nanoTime()
-        return try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), TCP_TIMEOUT_MS)
-                if (!socket.isConnected) throw SocketTimeoutException("not connected")
-            }
-            elapsed(start)
-        } catch (_: Exception) {
-            -1L
-        }
-    }
-
-    private fun head(url: String): Long {
+        now: () -> Long,
+        exchange: suspend (Request) -> Int
+    ): Sample {
         val request = Request.Builder()
-            .url(url)
+            .url("https://$host/")
             .head()
             .header("User-Agent", USER_AGENT)
             .cacheControl(CacheControl.FORCE_NETWORK)
             .build()
-        val start = System.nanoTime()
-        return try {
-            client.newCall(request).execute().use { response ->
-                if (response.code in 200..399) elapsed(start) else -1L
+        val start = now()
+        val observation = try {
+            when (exchange(request)) {
+                in 200..299 -> Observation.SUCCESS
+                in 300..399 -> Observation.REDIRECT
+                511 -> Observation.LOGIN_REQUIRED
+                else -> Observation.HTTP_ERROR
             }
-        } catch (_: Exception) {
-            -1L
+        } catch (_: UnknownHostException) {
+            Observation.DNS_ERROR
+        } catch (_: SSLException) {
+            Observation.TLS_ERROR
+        } catch (_: InterruptedIOException) {
+            Observation.TIMEOUT
+        } catch (_: IOException) {
+            Observation.IO_ERROR
         }
+        val success = observation == Observation.SUCCESS
+        val latency = if (success) (now() - start).coerceAtLeast(1L) else -1L
+        return Sample(SiteProbeResult(host, label, category, latency, success), observation)
     }
 
-    private fun elapsed(startNanos: Long): Long =
-        ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+    private suspend fun head(call: Call): Int = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        if (!continuation.isActive) return@suspendCancellableCoroutine
+        call.enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.use { it.code }
+                if (continuation.isActive) continuation.resume(code)
+            }
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(TCP_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .callTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
-            .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+        })
     }
 
     companion object {
@@ -248,25 +206,29 @@ class NetworkProbe(
             "appbank.pw" to "appbank"
         )
 
-        /**
-         * Any Home host answering wins: whitelists never let google.com through, so a
-         * single success proves the open internet. Only LTE hosts → mobile whitelist.
-         */
+        /** Group hint for a completed sample. Silence alone cannot establish loss of the route. */
         fun classify(homeOk: Int, lteOk: Int): NetworkRegime = when {
-            homeOk > 0 -> NetworkRegime.OPEN
-            lteOk > 0 -> NetworkRegime.WHITELIST_ONLY
-            else -> NetworkRegime.BLOCKED
+            homeOk >= MIN_SUCCESSES -> NetworkRegime.OPEN
+            homeOk == 0 && lteOk >= MIN_SUCCESSES -> NetworkRegime.WHITELIST_ONLY
+            else -> NetworkRegime.UNKNOWN
         }
 
-        private const val ATTEMPTS = 2
-
-        /** Long enough for a Home host's DNS + TCP on a slow but open network. */
+        private const val MIN_SUCCESSES = 2
         const val FAST_MIN_WAIT_MS = 2_000L
-        private const val DNS_TIMEOUT_MS = 1200L
-        private const val TCP_TIMEOUT_MS = 1200
+        private const val TCP_TIMEOUT_MS = 1200L
         private const val HTTP_TIMEOUT_MS = 1800L
         private const val USER_AGENT = "Volta/1.0"
 
-        private val dnsExecutor: ExecutorService = Executors.newCachedThreadPool()
+        private val baseClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(TCP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .writeTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .callTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
     }
 }

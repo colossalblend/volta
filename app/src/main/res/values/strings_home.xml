@@ -49,6 +49,7 @@
     <string name="home_backup_open_failed">Couldn\'t open the file</string>
     <string name="home_backup_restore_failed">Couldn\'t restore from the file</string>
     <string name="home_phase_preparing">Getting ready to connect…</string>
+    <string name="home_phase_rechecking">Checking access…</string>
     <string name="home_phase_probing">Checking the network: Home or LTE…</string>
     <string name="home_phase_measuring">Looking for the fastest server…</string>
     <string name="home_phase_refining">Comparing the best servers…</string>
@@ -75,7 +76,7 @@
     <string name="home_err_subscription_download">Couldn\'t download the subscription. Check your internet connection.</string>
     <string name="home_err_subscription_http">The service didn\'t hand over the subscription (error %1$s). Check the link or whether the subscription has run out.</string>
     <string name="home_err_subscription_empty">The subscription is empty</string>
-    <string name="home_lte_missing">Your subscriptions have no LTE servers: Volta works as Auto Home and doesn\'t check sites</string>
+    <string name="home_lte_missing">No LTE servers in the current selection. Auto mode uses Home.</string>
     <string name="home_tap_disc">Tap the disc to turn on the VPN</string>
     <string name="home_add_subscription_first">Add a subscription first</string>
     <string name="home_regime_no_network">no network</string>

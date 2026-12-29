@@ -2,6 +2,7 @@ package com.ars3nb.volta.core.ping
 
 import android.content.Context
 import com.ars3nb.volta.R
+import com.ars3nb.volta.core.balancer.AutoBalancer
 import com.ars3nb.volta.core.balancer.RaceJudge
 import com.ars3nb.volta.core.helper.ProxyHelper
 import com.ars3nb.volta.core.openflux.OpenFluxLink
@@ -14,28 +15,79 @@ import com.ars3nb.volta.data.model.PingType
 import com.ars3nb.volta.data.model.ProtocolType
 import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.SiteProbeResult
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+
+/** DNS and native calls can ignore cancellation. Their slot lasts until they actually return. */
+internal class ProbeSlots(parallelism: Int) {
+    private val slots = Semaphore(parallelism)
+    private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    suspend fun <T> run(block: suspend () -> T): T {
+        val caller = currentCoroutineContext()
+        caller.ensureActive()
+        val task = workers.async(start = CoroutineStart.LAZY) {
+            slots.withPermit {
+                caller.ensureActive()
+                block()
+            }
+        }
+        return try {
+            task.await()
+        } finally {
+            task.cancel()
+        }
+    }
+}
+
+/** Fixed worker count, preserving input order even for long subscriptions. */
+private suspend fun <T, R : Any> List<T>.mapLimited(parallelism: Int, probe: suspend (T) -> R): List<R> =
+    coroutineScope {
+        val next = AtomicInteger()
+        val results = MutableList<R?>(size) { null }
+        List(minOf(size, parallelism)) {
+            async {
+                while (true) {
+                    ensureActive()
+                    val i = next.getAndIncrement()
+                    if (i >= size) break
+                    results[i] = probe(this@mapLimited[i])
+                }
+            }
+        }.awaitAll()
+        results.requireNoNulls()
+    }
 
 /**
  * Measures how good a node is. Battery-friendly: short timeouts, bounded parallelism,
@@ -92,17 +144,18 @@ class PingEngine(
         /** How long the connect-time race waits for any node to answer at all. */
         const val RACE_DEADLINE_MS = 3_000L
 
-        /** UDP nodes measured at connect time on top of the TCP finalists. */
-        private const val UDP_FINALISTS = 2
-
         /** The background check is patient: a slow mobile network is not a dead server. */
         const val GUARD_TIMEOUT_MS = 7_000L
         private const val GUARD_RETRY_PAUSE_MS = 1_500L
 
         private val sharedHttp: OkHttpClient by lazy { OkHttpClient() }
 
-        /** Home of native measurements that outlive their caller's timeout. */
-        private val detached = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val nativeSlots = ProbeSlots(HEAVY_PARALLEL)
+        private val tcpSlots = ProbeSlots(TCP_PARALLEL)
+
+        /** Evidence for this candidate only. The service verifies the active tunnel separately. */
+        fun confirmsExchange(result: PingResult): Boolean =
+            result.type == PingType.REAL_DELAY && !result.estimate && result.success && result.latencyMs > 0
 
         /**
          * QUIC/UDP nodes (Hysteria, WireGuard, AmneziaWG, mKCP): a TCP handshake or an
@@ -134,9 +187,68 @@ class PingEngine(
         /** Nodes worth spending a real-delay measurement on: the TCP-reachable ones. */
         internal fun reachableIds(tcpResults: List<Pair<Long, PingResult>>): Set<Long> =
             tcpResults.asSequence()
-                .filter { it.second.success }
+                .filter { it.second.success && it.second.latencyMs >= 0 }
                 .map { it.first }
                 .toSet()
+
+        internal suspend fun race(
+            contenders: List<ServerEntity>,
+            deadlineMs: Long,
+            graceMs: Long,
+            realDelay: Boolean = false,
+            probe: suspend (ServerEntity) -> PingResult
+        ): RaceOutcome {
+            currentCoroutineContext().ensureActive()
+            if (deadlineMs <= 0 || contenders.isEmpty()) return RaceOutcome.NONE
+            val candidates = contenders.take(AutoBalancer.RACE_SIZE)
+            val confirmationRanks = candidates.indices.filterTo(mutableSetOf()) {
+                realDelay || speaksUdp(candidates[it]) || judgedByCarriers(candidates[it])
+            }
+            val judge = RaceJudge(candidates.size, graceMs, confirmationRanks)
+            val confirmed = BooleanArray(candidates.size)
+            val events = Channel<Pair<Int, PingResult?>>(candidates.size)
+            val start = System.nanoTime()
+            fun elapsed() = (System.nanoTime() - start) / 1_000_000
+            withTimeoutOrNull(deadlineMs) {
+                val runners = candidates.mapIndexed { rank, server ->
+                    launch {
+                        val result = try {
+                            probe(server)
+                        } catch (e: CancellationException) {
+                            events.close(e)
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        ensureActive()
+                        events.trySend(rank to result)
+                    }
+                }
+                try {
+                    while (!judge.decided(elapsed())) {
+                        val limit = judge.waitLimit(elapsed())
+                        val (rank, result) = if (limit == null) events.receive() else {
+                            withTimeoutOrNull(limit) { events.receive() } ?: break
+                        }
+                        val now = elapsed()
+                        if (now >= deadlineMs) break
+                        confirmed[rank] = result != null && confirmsExchange(result)
+                        judge.record(rank, result?.success == true, result?.latencyMs ?: -1, now, confirmed[rank])
+                    }
+                } finally {
+                    runners.forEach { it.cancel() }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            val lead = judge.leader()
+            return RaceOutcome(
+                winner = lead?.let { candidates[it] },
+                latencyMs = lead?.let(judge::latencyOf) ?: -1,
+                asked = candidates.size,
+                answered = judge.answers,
+                confirmed = lead != null && confirmed[lead]
+            )
+        }
     }
 
     private val httpClient: OkHttpClient by lazy {
@@ -155,18 +267,26 @@ class PingEngine(
     private val connectTimeoutMs = if (batterySaver || sweep) SWEEP_CONNECT_TIMEOUT_MS else 4000
     private val httpCallTimeoutMs = if (batterySaver) 3000L else 5000L
     private val realDelayTimeoutMs = (if (batterySaver) 6 else 10) * 1000L
+    private val tcpGate = Semaphore(if (sweep) SWEEP_PARALLEL else TCP_PARALLEL)
+    private val heavyLimit = if (batterySaver) HEAVY_PARALLEL - 2 else HEAVY_PARALLEL
 
     suspend fun pingServer(server: ServerEntity, type: PingType = PingType.TCP): PingResult =
-        if (judgedByCarriers(server)) {
-            openFluxDelay(server, realDelayTimeoutMs).copy(type = type)
-        } else if (speaksUdp(server) && (type == PingType.TCP || type == PingType.HTTP_GET)) {
-            realDelay(server).copy(type = type)
-        } else when (type) {
+        measure(server, type, realDelayTimeoutMs)
+
+    private fun needsRoundTrip(server: ServerEntity, type: PingType): Boolean =
+        type == PingType.REAL_DELAY || judgedByCarriers(server) || (type != PingType.ICMP && speaksUdp(server))
+
+    private suspend fun measure(server: ServerEntity, type: PingType, timeoutMs: Long): PingResult {
+        currentCoroutineContext().ensureActive()
+        if (needsRoundTrip(server, type)) return realDelay(server, timeoutMs)
+        return when (type) {
             PingType.TCP -> tcpPing(server.address, server.port)
             PingType.ICMP -> icmpPing(server.address)
-            PingType.HTTP_GET -> httpGetPing(server)
-            PingType.REAL_DELAY -> realDelay(server)
+            PingType.HTTP_GET -> withTimeoutOrNull(httpCallTimeoutMs) { httpGetPing(server) }
+                ?: PingResult(server.remark, type, -1, false, estimate = true)
+            PingType.REAL_DELAY -> realDelay(server, timeoutMs)
         }
+    }
 
     /**
      * Plain HTTP GET at the node itself. Unlike a TCP handshake this proves something is
@@ -176,7 +296,8 @@ class PingEngine(
     private suspend fun httpGetPing(server: ServerEntity): PingResult = withContext(Dispatchers.IO) {
         if (server.address.isBlank()) {
             return@withContext PingResult(
-                server.remark, PingType.HTTP_GET, -1, false, context.getString(R.string.servers_ping_no_address)
+                server.remark, PingType.HTTP_GET, -1, false, context.getString(R.string.servers_ping_no_address),
+                estimate = true
             )
         }
         val authority = if (server.address.contains(':') && !server.address.startsWith("[")) {
@@ -185,86 +306,53 @@ class PingEngine(
             "${server.address}:${server.port}"
         }
         for (url in listOf("https://$authority/", "http://$authority/")) {
+            ensureActive()
             val result = httpPing(url)
             if (result.success) {
-                return@withContext PingResult(
-                    target = server.remark,
-                    type = PingType.HTTP_GET,
-                    latencyMs = result.latencyMs,
-                    success = true,
-                    message = result.message
-                )
+                return@withContext result.copy(target = server.remark)
             }
         }
-        PingResult(server.remark, PingType.HTTP_GET, -1, false, context.getString(R.string.servers_ping_no_answer))
+        PingResult(server.remark, PingType.HTTP_GET, -1, false, context.getString(R.string.servers_ping_no_answer),
+            estimate = true)
     }
 
-    suspend fun tcpPing(host: String, port: Int): PingResult = withContext(Dispatchers.IO) {
+    suspend fun tcpPing(host: String, port: Int): PingResult = tcpGate.withPermit {
+        currentCoroutineContext().ensureActive()
         if (host.isBlank()) {
-            return@withContext PingResult(
-                host, PingType.TCP, -1, false, context.getString(R.string.servers_ping_no_address)
+            return@withPermit PingResult(
+                host, PingType.TCP, -1, false, context.getString(R.string.servers_ping_no_address), estimate = true
             )
         }
-        val start = System.nanoTime()
-        val socket = Socket()
-        // A blocked connect() ignores cancellation; closing the socket ends it, so a
-        // cancelled sweep lets go at once instead of sitting out every timeout.
-        val closer = launch {
-            try {
-                delay(Long.MAX_VALUE)
-            } finally {
-                runCatching { socket.close() }
-            }
-        }
         try {
-            socket.use {
-                it.tcpNoDelay = true
-                it.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            // Closing the socket interrupts connect. A slow resolver may still own the slot,
+            // but it must not start a connection after the caller has left.
+            Socket().use { socket ->
+                withTimeoutOrNull(connectTimeoutMs.toLong()) {
+                    tcpSlots.run {
+                        val start = System.nanoTime()
+                        val address = InetSocketAddress(host, port)
+                        currentCoroutineContext().ensureActive()
+                        socket.tcpNoDelay = true
+                        socket.connect(address, connectTimeoutMs)
+                        val ms = ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1)
+                        PingResult(host, PingType.TCP, ms, true, estimate = true)
+                    }
+                } ?: PingResult(host, PingType.TCP, -1, false, estimate = true)
             }
-            PingResult(host, PingType.TCP, (System.nanoTime() - start) / 1_000_000, true)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            PingResult(host, PingType.TCP, -1, false, e.message.orEmpty())
-        } finally {
-            closer.cancel()
+            currentCoroutineContext().ensureActive()
+            PingResult(host, PingType.TCP, -1, false, e.message.orEmpty(), estimate = true)
         }
     }
 
-    /**
-     * Connect-time race: TCP handshakes to every node at once, and the first to answer
-     * wins. That is usually also the nearest one. Null when none answers in time.
-     */
+    /** First answer from the head of an already ranked tier. */
     suspend fun firstToAnswer(
         servers: List<ServerEntity>,
         deadlineMs: Long = RACE_DEADLINE_MS
-    ): RaceOutcome {
-        val candidates = servers.filterNot(::speaksUdp)
-        if (candidates.isEmpty()) return RaceOutcome.NONE
-        val race = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val winner = CompletableDeferred<Pair<ServerEntity, Long>?>()
-        val gate = Semaphore(TCP_PARALLEL)
-        val runners = candidates.map { server ->
-            race.launch {
-                gate.withPermit {
-                    if (winner.isCompleted) return@withPermit
-                    val result = if (judgedByCarriers(server)) {
-                        openFluxDelay(server, deadlineMs)
-                    } else {
-                        tcpPing(server.address, server.port)
-                    }
-                    if (result.success) winner.complete(server to result.latencyMs)
-                }
-            }
-        }
-        race.launch {
-            runners.joinAll()
-            winner.complete(null)
-        }
-        val first = try {
-            withTimeoutOrNull(deadlineMs) { winner.await() }
-        } finally {
-            race.cancel()
-        }
-        return RaceOutcome(first?.first, first?.second ?: -1, candidates.size, if (first != null) 1 else 0)
+    ): RaceOutcome = race(servers.filterNot(::speaksUdp), deadlineMs, 0) {
+        measure(it, PingType.TCP, deadlineMs)
     }
 
     /** How a connect-time race ended: the winner (null: nobody answered) and its figure. */
@@ -272,7 +360,8 @@ class PingEngine(
         val winner: ServerEntity?,
         val latencyMs: Long,
         val asked: Int,
-        val answered: Int
+        val answered: Int,
+        val confirmed: Boolean = false
     ) {
         companion object {
             val NONE = RaceOutcome(null, -1, 0, 0)
@@ -280,72 +369,45 @@ class PingEngine(
     }
 
     /**
-     * Compare the shortlist using the same measurement mode as the server list.
+     * The few best-known nodes at once, [contenders] best first (see [RaceJudge]): each
+     * with its cheapest honest check (a handshake; a real round trip for UDP nodes; the
+     * carriers for OpenFlux). Ends as soon as the verdict can't change, at most after
+     * [deadlineMs]; a dead node in the list costs nothing but its own slot.
      */
     suspend fun raceRanked(
         contenders: List<ServerEntity>,
-        type: PingType,
         deadlineMs: Long = RANKED_RACE_DEADLINE_MS,
-        graceMs: Long = RACE_GRACE_MS
-    ): RaceOutcome {
-        if (contenders.isEmpty()) return RaceOutcome.NONE
-        val judge = RaceJudge(contenders.size, graceMs)
-        val events = Channel<Triple<Int, Boolean, Long>>(Channel.UNLIMITED)
-        val race = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val start = System.nanoTime()
-        fun elapsed() = (System.nanoTime() - start) / 1_000_000
-        contenders.forEachIndexed { rank, server ->
-            race.launch {
-                val result = runCatching {
-                    pingServer(server, type)
-                }.getOrNull()
-                val ok = result != null && result.success && result.latencyMs >= 0
-                events.trySend(Triple(rank, ok, result?.latencyMs ?: -1))
-            }
-        }
-        try {
-            withTimeoutOrNull(deadlineMs) {
-                while (!judge.decided(elapsed())) {
-                    val limit = judge.waitLimit(elapsed())
-                    val event = if (limit == null) {
-                        events.receive()
-                    } else {
-                        withTimeoutOrNull(limit) { events.receive() } ?: continue
-                    }
-                    judge.record(event.first, event.second, event.third, elapsed())
-                }
-            }
-        } finally {
-            race.cancel()
-            events.close()
-        }
-        val lead = judge.leader()
-        return RaceOutcome(
-            winner = lead?.let { contenders[it] },
-            latencyMs = lead?.let(judge::latencyOf) ?: -1,
-            asked = contenders.size,
-            answered = judge.answers
-        )
+        graceMs: Long = RACE_GRACE_MS,
+        type: PingType = PingType.REAL_DELAY
+    ): RaceOutcome = race(contenders, deadlineMs, graceMs, realDelay = type == PingType.REAL_DELAY) {
+        measure(it, type, deadlineMs)
     }
 
     /** Actual latency through the node, measured by the core itself. */
     private suspend fun realDelay(
         server: ServerEntity,
         timeoutMs: Long = realDelayTimeoutMs
-    ): PingResult = withContext(Dispatchers.IO) {
+    ): PingResult = withTimeoutOrNull(timeoutMs) {
+        performDelay(server, timeoutMs)
+    // The budget includes queueing and setup: expiry alone cannot charge an exit failure.
+    } ?: PingResult(server.remark, PingType.REAL_DELAY, -1, false,
+        context.getString(R.string.servers_ping_node_no_answer), estimate = true)
+
+    private suspend fun performDelay(server: ServerEntity, timeoutMs: Long): PingResult = withContext(Dispatchers.IO) {
         val type = PingType.REAL_DELAY
+        if (judgedByCarriers(server)) return@withContext openFluxDelay(server, timeoutMs)
         val problem = ConfigBuilder.dialProblem(server)
         if (problem != null) {
-            return@withContext PingResult(server.remark, type, -1, false, problem)
-        }
-        if (judgedByCarriers(server)) {
-            return@withContext openFluxDelay(server, timeoutMs)
+            return@withContext PingResult(server.remark, type, -1, false, problem, estimate = true)
         }
         ConfigBuilder.helperSpec(server)?.let { spec ->
-            // The core can't speak it: the voltaproxy helper makes the round trip, in a
-            // process of its own that a timeout here doesn't wait for.
-            val measuring = detached.async { ProxyHelper.probe(spec, DELAY_TEST_URL, timeoutMs) }
-            val ms = withTimeoutOrNull(timeoutMs) { measuring.await() } ?: -1L
+            val ms = if (ProxyHelper.running == spec && ProxyHelper.isRunning()) {
+                throughHelper(ProxyHelper.PORT, timeoutMs).takeIf {
+                    ProxyHelper.running == spec && ProxyHelper.isRunning()
+                } ?: -1L
+            } else {
+                nativeSlots.run { ProxyHelper.probe(spec, DELAY_TEST_URL, timeoutMs) }
+            }
             return@withContext PingResult(
                 target = server.remark,
                 type = type,
@@ -355,25 +417,26 @@ class PingEngine(
             )
         }
         if (!XrayCore.isCoreAvailable) {
-            // No native core in this build: fall back to something honest.
-            return@withContext tcpPing(server.address, server.port).copy(type = type)
+            if (speaksUdp(server)) return@withContext PingResult(server.remark, type, -1, false, estimate = true)
+            return@withContext tcpPing(server.address, server.port)
         }
         val config = runCatching { ConfigBuilder.buildProbe(server) }.getOrNull()
             ?: return@withContext PingResult(
-                server.remark, type, -1, false, context.getString(R.string.servers_ping_prepare_failed)
+                server.remark, type, -1, false, context.getString(R.string.servers_ping_prepare_failed), estimate = true
             )
         // The native call blocks and ignores cancellation, so it runs detached: the
         // timeout then really ends the wait instead of sitting out the core's own
         // 10+ s deadline on a dead node.
-        val measuring = detached.async {
+        val ms = nativeSlots.run {
             // A certificate pin costs a handshake, so it is made here, under the deadline.
             val pinned = CertPins.apply(server)
+            currentCoroutineContext().ensureActive()
             val probe = if (pinned === server) config else {
                 runCatching { ConfigBuilder.buildProbe(pinned) }.getOrDefault(config)
             }
+            currentCoroutineContext().ensureActive()
             XrayCore.measureOutboundDelay(context, probe, DELAY_TEST_URL)
         }
-        val ms = withTimeoutOrNull(timeoutMs) { measuring.await() } ?: -1L
         PingResult(
             target = server.remark,
             type = type,
@@ -399,15 +462,12 @@ class PingEngine(
         val type = PingType.REAL_DELAY
         if (!OpenFluxRunner.available) {
             return PingResult(
-                server.remark, type, -1, false, context.getString(R.string.servers_openflux_not_in_build)
+                server.remark, type, -1, false, context.getString(R.string.servers_openflux_not_in_build), estimate = true
             )
         }
         if (OpenFluxRunner.runs(server.rawLink)) {
-            // The node in use, known to work: as patient as the background check, so a
-            // carrier slower than a sweep's deadline (a document) isn't called dead.
-            val patience = maxOf(timeoutMs, GUARD_TIMEOUT_MS)
-            val measuring = detached.async { throughOpenFlux(patience) }
-            val ms = withTimeoutOrNull(patience) { measuring.await() } ?: -1L
+            val ms = throughHelper(OpenFluxRunner.PORT, timeoutMs)
+                .takeIf { OpenFluxRunner.runs(server.rawLink) } ?: -1L
             return PingResult(
                 server.remark, type, ms, ms > 0,
                 if (ms > 0) "" else context.getString(R.string.servers_ping_node_no_answer)
@@ -416,11 +476,11 @@ class PingEngine(
         val endpoints = OpenFluxLink.parse(server.rawLink)?.endpoints.orEmpty()
         if (endpoints.isEmpty()) {
             return PingResult(
-                server.remark, type, -1, false, context.getString(R.string.servers_openflux_link_unreadable)
+                server.remark, type, -1, false, context.getString(R.string.servers_openflux_link_unreadable), estimate = true
             )
         }
-        val knocks = coroutineScope {
-            endpoints.map { e -> async { e to tcpPing(e.host, e.port) } }.awaitAll()
+        val knocks = endpoints.take(AutoBalancer.RACE_SIZE).mapLimited(AutoBalancer.RACE_SIZE) { e ->
+            e to tcpPing(e.host, e.port)
         }
         // Best first already: the core sends traffic over the best carrier that works.
         val (carrier, knock) = knocks.firstOrNull { it.second.success }
@@ -440,21 +500,40 @@ class PingEngine(
         )
     }
 
-    /** A page through the running OpenFlux helper's proxy: its exit's round trip, in ms. */
-    private fun throughOpenFlux(timeoutMs: Long): Long {
+    /** Never reuse a previous helper's connection when its loopback port changes owner. */
+    private suspend fun throughHelper(port: Int, timeoutMs: Long): Long {
         val client = httpClient.newBuilder()
-            .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", OpenFluxRunner.PORT)))
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
         val start = System.nanoTime()
-        val ok = runCatching {
+        val ok = try {
             client.newCall(
                 Request.Builder().url(DELAY_TEST_URL).header("User-Agent", "Volta/1.0").get().build()
-            ).execute().use { it.code in 100..599 }
-        }.getOrDefault(false)
+            ).awaitCode() == 204
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
         return if (ok) ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L) else -1L
+    }
+
+    private suspend fun Call.awaitCode(): Int = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        if (!continuation.isActive) return@suspendCancellableCoroutine
+        enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.use { it.code }
+                continuation.resume(code)
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+        })
     }
 
     /**
@@ -464,13 +543,19 @@ class PingEngine(
      * is not taken for a dead server.
      */
     suspend fun stillAnswers(server: ServerEntity, attempts: Int = 2): PingResult {
-        var result = realDelay(server, GUARD_TIMEOUT_MS)
-        repeat(attempts - 1) {
-            if (result.success) return result
-            delay(GUARD_RETRY_PAUSE_MS)
-            result = realDelay(server, GUARD_TIMEOUT_MS)
+        currentCoroutineContext().ensureActive()
+        if (attempts <= 0) return PingResult(server.remark, PingType.REAL_DELAY, -1, false, estimate = true)
+        val result = withTimeoutOrNull(GUARD_TIMEOUT_MS) {
+            var answer = realDelay(server, GUARD_TIMEOUT_MS)
+            repeat(attempts - 1) {
+                if (confirmsExchange(answer) || answer.estimate) return@withTimeoutOrNull answer
+                delay(GUARD_RETRY_PAUSE_MS)
+                answer = realDelay(server, GUARD_TIMEOUT_MS)
+            }
+            answer
         }
-        return result
+        currentCoroutineContext().ensureActive()
+        return result ?: PingResult(server.remark, PingType.REAL_DELAY, -1, false, estimate = true)
     }
 
     suspend fun httpPing(url: String): PingResult = withContext(Dispatchers.IO) {
@@ -481,14 +566,14 @@ class PingEngine(
                 .header("User-Agent", "Volta/1.0")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val ms = (System.nanoTime() - start) / 1_000_000
-                // Any response (even 4xx/5xx/redirect) means the host is reachable.
-                val ok = resp.code in 100..599
-                PingResult(url, PingType.TCP, if (ok) ms else -1, ok, "HTTP ${resp.code}")
-            }
+            val code = httpClient.newCall(req).awaitCode()
+            val ms = ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1)
+            PingResult(url, PingType.HTTP_GET, ms, true, "HTTP $code", estimate = true)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            PingResult(url, PingType.TCP, -1, false, e.message.orEmpty())
+            ensureActive()
+            PingResult(url, PingType.HTTP_GET, -1, false, e.message.orEmpty(), estimate = true)
         }
     }
 
@@ -499,8 +584,12 @@ class PingEngine(
             val process = ProcessBuilder(
                 "/system/bin/ping", "-c", "1", "-W", timeoutSeconds.toString(), host
             ).redirectErrorStream(true).start()
-            val finished = process.waitFor((timeoutSeconds + 1).toLong(), TimeUnit.SECONDS)
-            if (!finished) process.destroyForcibly()
+            val finished = try {
+                runInterruptible { process.waitFor((timeoutSeconds + 1).toLong(), TimeUnit.SECONDS) }
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+            }
+            ensureActive()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val reportedMs = Regex("time[=<]([0-9.]+)\\s*ms")
                 .find(output)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()
@@ -511,10 +600,14 @@ class PingEngine(
                 PingType.ICMP,
                 if (success) reportedMs ?: elapsedMs else -1,
                 success,
-                if (success) "ICMP" else output.lineSequence().firstOrNull().orEmpty()
+                if (success) "ICMP" else output.lineSequence().firstOrNull().orEmpty(),
+                estimate = true
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            PingResult(host, PingType.ICMP, -1, false, e.message.orEmpty())
+            ensureActive()
+            PingResult(host, PingType.ICMP, -1, false, e.message.orEmpty(), estimate = true)
         }
     }
 
@@ -524,48 +617,24 @@ class PingEngine(
      */
     suspend fun probeSites(): List<SiteProbeResult> = NetworkProbe(batterySaver).run().probes
 
-    /**
-     * Connect-time measuring: a wide TCP sweep, then a real round trip through only the
-     * [finalists] nearest nodes, all at once and with a short deadline. Returns results
-     * only for nodes it actually judged — the TCP-dead and the finalists — so nodes it
-     * skipped are not marked as failed.
-     */
+    /** One small group across all protocols. A preflight shares its candidate's budget. */
     suspend fun pingServersQuick(
         servers: List<ServerEntity>,
         type: PingType,
         finalists: Int = 4
-    ): List<Pair<Long, PingResult>> = coroutineScope {
-        if (servers.isEmpty()) return@coroutineScope emptyList()
-        // OpenFlux nodes: their own check is a few handshakes, so every one is judged.
-        val (openFlux, others) = servers.partition(::judgedByCarriers)
-        val openFluxJudged = openFlux.map { server ->
-            async { server.id to openFluxDelay(server, QUICK_TIMEOUT_MS) }
-        }
-        val (udp, tcpBased) = others.partition(::speaksUdp)
-        // UDP nodes have no TCP latency to rank by: the few with the best record so far.
-        val udpPicks = udp.sortedBy { it.score }.take(UDP_FINALISTS)
-        val tcp = pingServers(tcpBased, PingType.TCP, maxParallel = TCP_PARALLEL)
-        if (type == PingType.TCP) {
-            return@coroutineScope tcp + udpPicks.map { server ->
-                async { server.id to realDelay(server, QUICK_TIMEOUT_MS) }
-            }.awaitAll() + openFluxJudged.awaitAll()
-        }
-
-        val dead = tcp.filter { !it.second.success }
-        val nearest = tcp.filter { it.second.success }
-            .sortedBy { it.second.latencyMs }
-            .take(finalists)
-            .mapNotNull { (id, _) -> servers.firstOrNull { it.id == id } }
-        val measured = (nearest + udpPicks).map { server ->
-            async {
-                server.id to if (type == PingType.REAL_DELAY) {
-                    realDelay(server, QUICK_TIMEOUT_MS)
-                } else {
-                    pingServer(server, type)
+    ): List<Pair<Long, PingResult>> {
+        currentCoroutineContext().ensureActive()
+        val picks = servers.sortedBy { it.score }.take(finalists.coerceIn(0, AutoBalancer.RACE_SIZE))
+        return picks.mapLimited(AutoBalancer.RACE_SIZE) { server ->
+            val result = withTimeoutOrNull(QUICK_TIMEOUT_MS) {
+                if (type == PingType.REAL_DELAY && !needsRoundTrip(server, PingType.TCP)) {
+                    val tcp = tcpPing(server.address, server.port)
+                    if (!tcp.success || !XrayCore.isCoreAvailable) return@withTimeoutOrNull tcp
                 }
-            }
-        }.awaitAll()
-        dead + measured + openFluxJudged.awaitAll()
+                measure(server, type, QUICK_TIMEOUT_MS)
+            } ?: PingResult(server.remark, type, -1, false, estimate = true)
+            server.id to result
+        }
     }
 
     /**
@@ -576,18 +645,9 @@ class PingEngine(
         servers: List<ServerEntity>,
         type: PingType,
         rounds: Int
-    ): Map<Long, List<PingResult>> = coroutineScope {
-        val gate = Semaphore(if (batterySaver) 4 else 6)
-        servers.map { server ->
-            async {
-                gate.withPermit {
-                    val results = ArrayList<PingResult>(rounds)
-                    repeat(rounds) { results += pingServer(server, type) }
-                    server.id to results.toList()
-                }
-            }
-        }.awaitAll().toMap()
-    }
+    ): Map<Long, List<PingResult>> = servers.mapLimited(if (batterySaver) 4 else 6) { server ->
+        server.id to List(rounds) { pingServer(server, type) }
+    }.toMap()
 
     /**
      * Measures a whole list. Real-delay runs are expensive, so a cheap TCP sweep
@@ -602,56 +662,43 @@ class PingEngine(
         /** Called as each node is judged, so a long list fills in as it goes. */
         onResult: (suspend (Long, PingResult) -> Unit)? = null
     ): List<Pair<Long, PingResult>> = coroutineScope {
+        ensureActive()
         if (servers.isEmpty()) return@coroutineScope emptyList()
+        val parallel = maxParallel.coerceIn(1, if (type == PingType.ICMP) ICMP_PARALLEL else TCP_PARALLEL)
+        val heavy = heavyParallel.coerceIn(1, minOf(parallel, heavyLimit))
+        val timeout = realDelayTimeoutMs ?: this@PingEngine.realDelayTimeoutMs
+        suspend fun deliver(id: Long, result: PingResult): Pair<Long, PingResult> {
+            currentCoroutineContext().ensureActive()
+            onResult?.invoke(id, result)
+            currentCoroutineContext().ensureActive()
+            return id to result
+        }
 
         if (type == PingType.REAL_DELAY) {
             // UDP nodes have no handshake to sweep with, OpenFlux ones a check of their own:
             // both go straight to the real measurement.
             val skipsSweep = { s: ServerEntity -> speaksUdp(s) || judgedByCarriers(s) }
-            val tcp = pingServers(servers.filterNot(skipsSweep), PingType.TCP, maxParallel)
+            val tcp = pingServers(servers.filterNot(skipsSweep), PingType.TCP, parallel)
             val reachable = reachableIds(tcp) + servers.filter(skipsSweep).map { it.id }
-            val unreachable = servers.filter { it.id !in reachable }.map { server ->
-                server.id to PingResult(
-                    target = server.remark,
-                    type = type,
-                    latencyMs = -1,
-                    success = false,
-                    message = context.getString(R.string.servers_ping_unreachable)
-                )
+            val results = tcp.toMap().toMutableMap()
+            for ((id, result) in tcp) {
+                if (id !in reachable || !XrayCore.isCoreAvailable) deliver(id, result)
             }
-            unreachable.forEach { (id, result) -> onResult?.invoke(id, result) }
-            val heavyGate = Semaphore(heavyParallel)
-            val measured = servers.filter { it.id in reachable }
-                .map { server ->
-                    async {
-                        heavyGate.withPermit {
-                            val result = if (realDelayTimeoutMs != null) {
-                                realDelay(server, realDelayTimeoutMs)
-                            } else {
-                                pingServer(server, type)
-                            }
-                            onResult?.invoke(server.id, result)
-                            server.id to result
-                        }
-                    }
-                }
-                .awaitAll()
-                .toMap()
-            val failed = unreachable.toMap()
-            return@coroutineScope servers.mapNotNull { server ->
-                (measured[server.id] ?: failed[server.id])?.let { server.id to it }
-            }
+            val candidates = servers.filter { skipsSweep(it) || (it.id in reachable && XrayCore.isCoreAvailable) }
+            results.putAll(candidates.mapLimited(heavy) { server ->
+                deliver(server.id, measure(server, type, timeout))
+            })
+            return@coroutineScope servers.map { it.id to results.getValue(it.id) }
         }
 
-        val gate = Semaphore(if (type == PingType.ICMP) minOf(maxParallel, ICMP_PARALLEL) else maxParallel)
-        servers.map { server ->
-            async {
-                gate.withPermit {
-                    val result = pingServer(server, type)
-                    onResult?.invoke(server.id, result)
-                    server.id to result
-                }
+        val gate = Semaphore(heavy)
+        servers.mapLimited(parallel) { server ->
+            val result = if (needsRoundTrip(server, type)) {
+                gate.withPermit { measure(server, type, timeout) }
+            } else {
+                measure(server, type, timeout)
             }
-        }.awaitAll()
+            deliver(server.id, result)
+        }
     }
 }
