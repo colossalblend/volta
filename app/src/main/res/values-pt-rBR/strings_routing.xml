@@ -195,4 +195,16 @@
         <item quantity="many">%1$d de sites</item>
         <item quantity="other">%1$d sites</item>
     </plurals>
+    <string name="routing_include_empty">Selecione pelo menos um app instalado antes de se conectar.</string>
+    <string name="routing_bypass_filters">Os apps fora da VPN também ignoram os filtros dela.</string>
+    <string name="routing_ad_exception">Permitir anúncios pela VPN</string>
+    <string name="routing_preview_partial">Esta prévia não consegue avaliar todas as regras.</string>
+    <string name="routing_rule_conflict">Várias regras se aplicam. A prioridade delas determina o resultado.</string>
+    <string name="routing_geo_last_download">Último download de GeoIP / GeoSite: %1$s</string>
+    <string name="routing_geo_rollback">Restaurar dados anteriores de GeoIP / GeoSite</string>
+    <string name="routing_geo_confirm">Restaurar os dados locais anteriores de “%1$s”? Apenas os arquivos GeoIP e GeoSite desta assinatura serão alterados. Os servidores e as regras continuarão iguais.</string>
+    <string name="routing_geo_working">Restaurando dados locais…</string>
+    <string name="routing_geo_restored">Dados locais restaurados. Aplique as alterações de roteamento ou reconecte-se.</string>
+    <string name="routing_geo_unavailable">Não foi possível restaurar os dados locais. Talvez não haja uma cópia anterior válida.</string>
+    <string name="routing_geo_unknown">Não foi possível confirmar o resultado da restauração.</string>
 </resources>

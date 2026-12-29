@@ -190,4 +190,16 @@
         <item quantity="one">%1$d ta sayt</item>
         <item quantity="other">%1$d ta sayt</item>
     </plurals>
+    <string name="routing_include_empty">Ulanishdan oldin kamida bitta oʻrnatilgan ilovani tanlang.</string>
+    <string name="routing_bypass_filters">VPNdan tashqaridagi ilovalar uning filtrlarini ham chetlab oʻtadi.</string>
+    <string name="routing_ad_exception">VPN orqali reklamaga ruxsat berish</string>
+    <string name="routing_preview_partial">Bu koʻrinishda barcha qoidalarni baholab boʻlmaydi.</string>
+    <string name="routing_rule_conflict">Bir nechta qoida mos keladi. Natija ularning ustuvorligiga bogʻliq.</string>
+    <string name="routing_geo_last_download">GeoIP / GeoSite oxirgi yuklab olingan vaqt: %1$s</string>
+    <string name="routing_geo_rollback">Avvalgi GeoIP / GeoSite maʼlumotlarini tiklash</string>
+    <string name="routing_geo_confirm">“%1$s” uchun avvalgi mahalliy maʼlumotlar tiklansinmi? Faqat shu obunaning GeoIP va GeoSite fayllari oʻzgaradi. Serverlar va qoidalar oʻzgarmaydi.</string>
+    <string name="routing_geo_working">Mahalliy maʼlumotlar tiklanmoqda…</string>
+    <string name="routing_geo_restored">Mahalliy maʼlumotlar tiklandi. Marshrutlash oʻzgarishlarini qoʻllang yoki qayta ulaning.</string>
+    <string name="routing_geo_unavailable">Mahalliy maʼlumotlarni tiklab boʻlmadi. Avvalgi yaroqli nusxa mavjud boʻlmasligi mumkin.</string>
+    <string name="routing_geo_unknown">Tiklash natijasini tasdiqlab boʻlmadi.</string>
 </resources>

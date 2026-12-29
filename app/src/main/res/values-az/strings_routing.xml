@@ -190,4 +190,16 @@
         <item quantity="one">%1$d sayt</item>
         <item quantity="other">%1$d sayt</item>
     </plurals>
+    <string name="routing_include_empty">Qoşulmazdan əvvəl ən azı bir quraşdırılmış tətbiq seçin.</string>
+    <string name="routing_bypass_filters">VPN-dən kənar tətbiqlər onun filtrlərindən də yan keçir.</string>
+    <string name="routing_ad_exception">VPN vasitəsilə reklamlara icazə ver</string>
+    <string name="routing_preview_partial">Bu önizləmə bütün qaydaları qiymətləndirə bilmir.</string>
+    <string name="routing_rule_conflict">Bir neçə qayda uyğun gəlir. Nəticəni qaydaların prioriteti müəyyən edir.</string>
+    <string name="routing_geo_last_download">GeoIP / GeoSite son endirilmə vaxtı: %1$s</string>
+    <string name="routing_geo_rollback">Əvvəlki GeoIP / GeoSite məlumatlarını bərpa et</string>
+    <string name="routing_geo_confirm">“%1$s” üçün əvvəlki yerli məlumatlar bərpa edilsin? Yalnız bu abunəliyin GeoIP və GeoSite faylları dəyişəcək. Serverlər və qaydalar dəyişməyəcək.</string>
+    <string name="routing_geo_working">Yerli məlumatlar bərpa edilir…</string>
+    <string name="routing_geo_restored">Yerli məlumatlar bərpa edildi. Marşrutlaşdırma dəyişikliklərini tətbiq edin və ya yenidən qoşulun.</string>
+    <string name="routing_geo_unavailable">Yerli məlumatları bərpa etmək mümkün olmadı. Yararlı əvvəlki nüsxə olmaya bilər.</string>
+    <string name="routing_geo_unknown">Bərpanın nəticəsini təsdiqləmək mümkün olmadı.</string>
 </resources>

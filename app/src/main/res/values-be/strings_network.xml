@@ -11,4 +11,6 @@
     <string name="network_open_settings">Налады</string>
     <string name="network_connect_airplane">Няма інтэрнэту: уключаны рэжым палёту. VPN не будзе працаваць</string>
     <string name="network_connect_none">Няма інтэрнэту — VPN не зможа падключыцца</string>
+    <string name="network_captive_title">Патрэбны ўваход у сетку</string>
+    <string name="network_captive_text">Увайдзіце ў сетку ў наладах Android і зноў паспрабуйце падключыцца да VPN.</string>
 </resources>

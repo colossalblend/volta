@@ -69,13 +69,18 @@ class VoltaRepositoryWindowTest {
 
     @Test
     fun recoveryLeavesSpaceForTheOtherAllowedGroupAndAvoidsFailedOrProviderNodes() {
-        val home = ServerEntity(remark = "home", address = "192.0.2.1", port = 443, ewmaMs = 1)
+        val home = ServerEntity(
+            remark = "home", address = "192.0.2.1", port = 443,
+            uuid = "00000000-0000-4000-8000-000000000001", ewmaMs = 1
+        )
         val servers = (1L..8L).map { home.copy(id = it) } +
             home.copy(id = 9, role = ServerRole.BYPASS_WHITELIST, ewmaMs = 1500) +
-            home.copy(id = 10, role = ServerRole.AUTO, ewmaMs = 0)
+            home.copy(id = 10, role = ServerRole.AUTO, ewmaMs = 0) +
+            home.copy(id = 11, uuid = "", ewmaMs = 0)
         val ids = recoveryCandidates(servers, setOf(1L, 2L)).map { it.id }
         assertEquals(4, ids.size)
         assertTrue(9L in ids)
         assertTrue(ids.none { it in setOf(1L, 2L, 10L) })
+        assertFalse(11L in ids)
     }
 }

@@ -200,4 +200,16 @@
         <item quantity="many">%1$d сайтів</item>
         <item quantity="other">%1$d сайту</item>
     </plurals>
+    <string name="routing_include_empty">Перед підключенням виберіть хоча б один встановлений застосунок.</string>
+    <string name="routing_bypass_filters">Застосунки поза VPN також оминають його фільтри.</string>
+    <string name="routing_ad_exception">Дозволити рекламу через VPN</string>
+    <string name="routing_preview_partial">Попередній перегляд не враховує всіх правил.</string>
+    <string name="routing_rule_conflict">Підходять кілька правил. Результат залежить від їхнього пріоритету.</string>
+    <string name="routing_geo_last_download">Останнє завантаження GeoIP / GeoSite: %1$s</string>
+    <string name="routing_geo_rollback">Відновити попередні дані GeoIP / GeoSite</string>
+    <string name="routing_geo_confirm">Відновити попередні локальні дані для «%1$s»? Зміняться лише файли GeoIP та GeoSite цієї підписки. Сервери й правила залишаться без змін.</string>
+    <string name="routing_geo_working">Відновлення локальних даних…</string>
+    <string name="routing_geo_restored">Локальні дані відновлено. Застосуйте зміни маршрутизації або підключіться знову.</string>
+    <string name="routing_geo_unavailable">Не вдалося відновити локальні дані. Можливо, немає придатної попередньої копії.</string>
+    <string name="routing_geo_unknown">Не вдалося підтвердити результат відновлення.</string>
 </resources>

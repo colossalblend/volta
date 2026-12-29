@@ -11,4 +11,6 @@
     <string name="network_open_settings">Баптаулар</string>
     <string name="network_connect_airplane">Интернет жоқ: ұшақ режимі қосулы. VPN жұмыс істемейді</string>
     <string name="network_connect_none">Интернет жоқ — VPN қосыла алмайды</string>
+    <string name="network_captive_title">Желіге кіру қажет</string>
+    <string name="network_captive_text">Android параметрлерінде осы желіге кіріп, VPN-ге қайта қосылып көріңіз.</string>
 </resources>

@@ -1,15 +1,20 @@
 package com.ars3nb.volta.data.repository
 
 import android.app.Application
+import androidx.datastore.preferences.core.edit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ars3nb.volta.data.db.VoltaDatabase
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.SubscriptionEntity
+import com.ars3nb.volta.data.prefs.dataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
@@ -21,9 +26,19 @@ class VoltaRepositorySelectionTest {
     private val context: Application = RuntimeEnvironment.getApplication()
     private val db = VoltaDatabase.get(context)
     private val dao = db.serverDao()
-    private val repo = VoltaRepository(context)
-    private val home = ServerEntity(remark = "home", address = "192.0.2.1", port = 443, uuid = "id")
+    private val repo by lazy { VoltaRepository(context) }
+    private val home = ServerEntity(
+        remark = "home", address = "192.0.2.1", port = 443, uuid = "00000000-0000-4000-8000-000000000002"
+    )
     private val balancer = "vless://00000000-0000-4000-8000-000000000001@192.0.2.2:443#Auto"
+
+    // The Room singleton and the selected mode can outlive a Robolectric test method.
+    @Before
+    @After
+    fun resetStorage(): Unit = runBlocking(Dispatchers.IO) {
+        db.clearAllTables()
+        context.dataStore.edit { it.clear() }
+    }
 
     @Test
     fun deletingTheLastIndividualNodeDoesNotSelectAProviderBalancer(): Unit = runBlocking {

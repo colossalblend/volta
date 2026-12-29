@@ -11,4 +11,6 @@
     <string name="network_open_settings">Paramètres</string>
     <string name="network_connect_airplane">Pas d’internet : le mode avion est activé. Le VPN ne fonctionnera pas</string>
     <string name="network_connect_none">Pas d’internet — le VPN ne pourra pas se connecter</string>
+    <string name="network_captive_title">Authentification requise sur le réseau</string>
+    <string name="network_captive_text">Identifiez-vous sur ce réseau dans les paramètres Android, puis réessayez de vous connecter au VPN.</string>
 </resources>

@@ -190,4 +190,16 @@
         <item quantity="one">%1$d сайт</item>
         <item quantity="other">%1$d сайт</item>
     </plurals>
+    <string name="routing_include_empty">Қосылмас бұрын кемінде бір орнатылған қолданбаны таңдаңыз.</string>
+    <string name="routing_bypass_filters">VPN-нен тыс қолданбалар оның сүзгілерін де айналып өтеді.</string>
+    <string name="routing_ad_exception">VPN арқылы жарнамаға рұқсат беру</string>
+    <string name="routing_preview_partial">Алдын ала қарау кезінде барлық ережелерді бағалау мүмкін емес.</string>
+    <string name="routing_rule_conflict">Бірнеше ереже сәйкес келеді. Нәтиже олардың басымдығына байланысты.</string>
+    <string name="routing_geo_last_download">GeoIP / GeoSite соңғы жүктелген уақыт: %1$s</string>
+    <string name="routing_geo_rollback">Алдыңғы GeoIP / GeoSite деректерін қалпына келтіру</string>
+    <string name="routing_geo_confirm">«%1$s» үшін алдыңғы жергілікті деректер қалпына келтірілсін бе? Тек осы жазылымның GeoIP және GeoSite файлдары өзгереді. Серверлер мен ережелер өзгермейді.</string>
+    <string name="routing_geo_working">Жергілікті деректер қалпына келтірілуде…</string>
+    <string name="routing_geo_restored">Жергілікті деректер қалпына келтірілді. Бағыттау өзгерістерін қолданыңыз немесе қайта қосылыңыз.</string>
+    <string name="routing_geo_unavailable">Жергілікті деректерді қалпына келтіру мүмкін болмады. Жарамды алдыңғы көшірме жоқ болуы мүмкін.</string>
+    <string name="routing_geo_unknown">Қалпына келтіру нәтижесін растау мүмкін болмады.</string>
 </resources>

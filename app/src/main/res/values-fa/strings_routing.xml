@@ -190,4 +190,16 @@
         <item quantity="one">%1$d سایت</item>
         <item quantity="other">%1$d سایت</item>
     </plurals>
+    <string name="routing_include_empty">پیش از اتصال دست‌کم یک برنامهٔ نصب‌شده را انتخاب کنید.</string>
+    <string name="routing_bypass_filters">برنامه‌های خارج از VPN فیلترهای آن را نیز دور می‌زنند.</string>
+    <string name="routing_ad_exception">اجازهٔ نمایش تبلیغات از طریق VPN</string>
+    <string name="routing_preview_partial">این پیش‌نمایش نمی‌تواند همهٔ قوانین را ارزیابی کند.</string>
+    <string name="routing_rule_conflict">چند قانون مطابقت دارند. اولویت آن‌ها نتیجه را تعیین می‌کند.</string>
+    <string name="routing_geo_last_download">آخرین بارگیری GeoIP / GeoSite: %1$s</string>
+    <string name="routing_geo_rollback">بازیابی داده‌های قبلی GeoIP و GeoSite</string>
+    <string name="routing_geo_confirm">داده‌های محلی قبلی «%1$s» بازیابی شوند؟ فقط فایل‌های GeoIP و GeoSite این اشتراک تغییر می‌کنند. سرورها و قوانین بدون تغییر می‌مانند.</string>
+    <string name="routing_geo_working">در حال بازیابی داده‌های محلی…</string>
+    <string name="routing_geo_restored">داده‌های محلی بازیابی شدند. برای استفاده از آن‌ها تغییرات مسیریابی را اعمال کنید یا دوباره متصل شوید.</string>
+    <string name="routing_geo_unavailable">بازیابی داده‌های محلی ممکن نشد. شاید نسخهٔ قبلی قابل استفاده‌ای وجود نداشته باشد.</string>
+    <string name="routing_geo_unknown">نتیجهٔ بازیابی تأیید نشد.</string>
 </resources>

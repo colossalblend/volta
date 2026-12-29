@@ -11,4 +11,6 @@
     <string name="network_open_settings">Einstellungen</string>
     <string name="network_connect_airplane">Kein Internet: Flugmodus ist an. Das VPN wird nicht funktionieren</string>
     <string name="network_connect_none">Kein Internet — das VPN kann sich nicht verbinden</string>
+    <string name="network_captive_title">Netzwerkanmeldung erforderlich</string>
+    <string name="network_captive_text">Melden Sie sich in den Android-Einstellungen bei diesem Netzwerk an und versuchen Sie erneut, eine VPN-Verbindung herzustellen.</string>
 </resources>

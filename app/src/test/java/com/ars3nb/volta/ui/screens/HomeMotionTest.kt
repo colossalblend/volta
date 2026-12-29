@@ -39,7 +39,6 @@ class HomeMotionTest {
     fun enablingLiteDuringARollReplacesTheDigitsWithOneReading() {
         var lite by mutableStateOf(false)
         var time by mutableStateOf("00:59")
-        compose.mainClock.autoAdvance = false
         compose.setContent {
             VoltaTheme {
                 CompositionLocalProvider(LocalLiteMode provides lite) {
@@ -47,11 +46,13 @@ class HomeMotionTest {
                 }
             }
         }
-        compose.mainClock.advanceTimeBy(32)
-        time = "01:00"
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { time = "01:00" }
         compose.mainClock.advanceTimeBy(64)
-        lite = true
-        compose.mainClock.advanceTimeBy(32)
+        compose.runOnIdle { lite = true }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
         compose.onNodeWithText("01:00").assertExists()
         compose.onNodeWithText("9").assertDoesNotExist()
     }

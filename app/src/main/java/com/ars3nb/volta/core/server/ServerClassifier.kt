@@ -8,6 +8,15 @@ import com.google.gson.JsonParser
 
 /** Assigns a useful default role when a provider does not describe one. */
 object ServerClassifier {
+    // Provider labels and search synonyms are independent of the UI language.
+    internal const val AI_RU = "ии"
+    internal const val GAMES_RU = "игры"
+    internal const val PURPOSE_PATTERN =
+        """(?:(?<![\p{L}\p{N}])(не|без|no|not|non|without)[\s\p{Z}\p{Pd}:(\[]+)?""" +
+            """(?:(?<![\p{L}\p{N}])(?:для|for)[\s\p{Z}\p{Pd}]+)?""" +
+            """(🤖|🎮|♾|(?<![\p{L}\p{N}.@])(?:ai|$AI_RU|gaming|games?|$GAMES_RU|игр|игровой|игровые)""" +
+            """(?![\p{L}\p{N}]|\.[\p{L}\p{N}]))[\uFE0E\uFE0F]?"""
+
     /**
      * Provider balancers: «Авто», «Автовыбор», «Автобалансер», «Балансер», "Auto",
      * "Load balance", "URL-test", "Fallback". Checked before the LTE markers, so a

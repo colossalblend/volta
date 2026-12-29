@@ -11,4 +11,6 @@
     <string name="network_open_settings">Ayarlar</string>
     <string name="network_connect_airplane">İnternet yok: uçak modu açık. VPN çalışmayacak</string>
     <string name="network_connect_none">İnternet yok — VPN bağlanamaz</string>
+    <string name="network_captive_title">Ağda oturum açmanız gerekiyor</string>
+    <string name="network_captive_text">Android ayarlarından bu ağda oturum açın ve VPN’e bağlanmayı tekrar deneyin.</string>
 </resources>

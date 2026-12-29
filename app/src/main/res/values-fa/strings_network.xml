@@ -11,4 +11,6 @@
     <string name="network_open_settings">تنظیمات</string>
     <string name="network_connect_airplane">اینترنت نیست: حالت هواپیما روشن است. VPN کار نمی‌کند</string>
     <string name="network_connect_none">اینترنت نیست — VPN نمی‌تواند وصل شود</string>
+    <string name="network_captive_title">ورود به شبکه لازم است</string>
+    <string name="network_captive_text">در تنظیمات Android وارد این شبکه شوید و دوباره برای اتصال به VPN تلاش کنید.</string>
 </resources>

@@ -185,4 +185,16 @@
     <plurals name="routing_sites_count">
         <item quantity="other">%1$d 个网站</item>
     </plurals>
+    <string name="routing_include_empty">连接前请至少选择一个已安装的应用。</string>
+    <string name="routing_bypass_filters">不使用 VPN 的应用也会绕过 VPN 的过滤器。</string>
+    <string name="routing_ad_exception">允许通过 VPN 加载广告</string>
+    <string name="routing_preview_partial">此预览无法评估所有规则。</string>
+    <string name="routing_rule_conflict">匹配多条规则。结果由规则优先级决定。</string>
+    <string name="routing_geo_last_download">上次下载 GeoIP / GeoSite：%1$s</string>
+    <string name="routing_geo_rollback">恢复上一版 GeoIP / GeoSite 数据</string>
+    <string name="routing_geo_confirm">要恢复“%1$s”的上一版本地数据吗？此操作仅影响该订阅的 GeoIP 和 GeoSite 文件，服务器和规则保持不变。</string>
+    <string name="routing_geo_working">正在恢复本地数据…</string>
+    <string name="routing_geo_restored">已恢复本地数据。请应用路由更改或重新连接以使用这些数据。</string>
+    <string name="routing_geo_unavailable">无法恢复本地数据。可能没有可用的旧版副本。</string>
+    <string name="routing_geo_unknown">无法确认恢复结果。</string>
 </resources>

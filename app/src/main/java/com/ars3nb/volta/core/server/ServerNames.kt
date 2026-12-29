@@ -17,13 +17,7 @@ data class ServerPresentation(
 )
 
 object ServerNames {
-    private val purpose = Regex(
-        """(?:(?<![\p{L}\p{N}])(не|без|no|not|non|without)[\s\p{Z}\p{Pd}:(\[]+)?""" +
-            """(?:(?<![\p{L}\p{N}])(?:для|for)[\s\p{Z}\p{Pd}]+)?""" +
-            """(🤖|🎮|♾|(?<![\p{L}\p{N}.@])(?:ai|ии|gaming|games?|игры|игр|игровой|игровые)""" +
-            """(?![\p{L}\p{N}]|\.[\p{L}\p{N}]))[\uFE0E\uFE0F]?""",
-        RegexOption.IGNORE_CASE
-    )
+    private val purpose = Regex(ServerClassifier.PURPOSE_PATTERN, RegexOption.IGNORE_CASE)
     private val emptyTag = Regex("""\(\s*\)|\[\s*\]|【\s*】""")
     private val flag = Regex("[🇦-🇿]{2}[\uFE0E\uFE0F]?")
     private val spaces = Regex("""[\s\p{Z}]+""")
@@ -63,7 +57,7 @@ object ServerNames {
         val unmarked = purpose.replace(remark) { match ->
             val negative = match.groupValues[1].isNotEmpty()
             when (match.groupValues[2].lowercase()) {
-                "🤖", "ai", "ии" -> if (negative) noAi = true else aiTag = true
+                "🤖", "ai", ServerClassifier.AI_RU -> if (negative) noAi = true else aiTag = true
                 "♾" -> Unit
                 else -> if (negative) noGaming = true else gamingTag = true
             }
@@ -129,8 +123,8 @@ object ServerNames {
             val words = searchSeparators.replace(name, " ").trim()
             if (words != name) append(' ').append(words)
             if (number != null) append(" $shortName $number")
-            if (ai) append(" ai ии")
-            if (gaming) append(" gaming games игры")
+            if (ai) append(" ai ${ServerClassifier.AI_RU}")
+            if (gaming) append(" gaming games ${ServerClassifier.GAMES_RU}")
         }.lowercase()
         return ServerPresentation(title, details, ai, gaming, search, number)
     }
