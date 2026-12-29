@@ -176,7 +176,11 @@ def configs():
                                 env=dict(os.environ, XRAY_LOCATION_ASSET=str(resources)),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if result.returncode or b'Configuration OK' not in result.stdout:
-            print(f'Xray rejected fixture: {path.name}')
+            # Only synthetic CoreConfigSamplesTest inputs. Never dump a JSON config or a URL.
+            lines = result.stdout.decode('utf-8', errors='replace').splitlines()
+            reason = next((line for line in reversed(lines) if line.strip()), 'no diagnostic')
+            reason = re.sub(r'\S+://\S+|\S{48,}|[{}].*', '[redacted]', reason)
+            print(f'Xray rejected fixture: {path.name} (exit {result.returncode}): {reason[-500:]}')
             failed += 1
     report(f'Xray configs={len(files)} failures={failed}')
     if failed:
