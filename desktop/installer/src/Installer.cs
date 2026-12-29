@@ -380,7 +380,7 @@ namespace Volta.Setup
             }
             catch (Exception e)
             {
-                Log.Line("install failed: " + e);
+                Log.Line("install failed: " + e.GetType().Name);
                 // The updater closed Volta to get here: leave the user a word, not nothing.
                 if (opt.Update) Native.Message(Text.T.ErrorTitle, Text.T.ErrorInstall + "\n\n" + e.Message + "\n\n" + Log.Path, true);
                 return 1;
@@ -425,27 +425,30 @@ namespace Volta.Setup
             Log.Line("data folder (left alone): " + Places.DataDir);
 
             report(0.01, Text.T.StatusPreparing);
-            Directory.CreateDirectory(dir);
-            var probe = Path.Combine(dir, ".volta-write-test");
-            File.WriteAllText(probe, "ok");
-            File.Delete(probe);
-
-            // 1. No Volta may run from the folders that change.
-            RunningVolta.Stop(existing.AllDirs.Concat(new[] { dir }), report, 0.03);
-
-            // 2. The old MSI install goes (its uninstall removes only its own files; never %APPDATA%\Volta).
-            foreach (var code in existing.LegacyProducts)
+            var parent = new DirectoryInfo(dir).Parent;
+            if (parent == null || Places.SameDir(dir, Places.DataDir) || Places.IsUnder(dir, Places.DataDir) || Places.IsUnder(Places.DataDir, dir))
+                throw new IOException("Invalid installation location");
+            CheckParents(dir);
+            string id = Guid.NewGuid().ToString("N");
+            string stage = Path.Combine(parent.FullName, ".volta-stage-" + id);
+            string backup = Path.Combine(parent.FullName, ".volta-backup-" + id);
+            List<string> files;
+            if (Directory.Exists(stage) || Directory.Exists(backup)) throw new IOException("Temporary directory already exists");
+            Directory.CreateDirectory(stage);
+            CheckParents(stage);
+            try
             {
-                report(0.08, Text.T.StatusOldVersion);
-                RemoveLegacy(code);
+                files = Extract(payload, stage, f => report(0.02 + 0.74 * f, Text.T.StatusCopying));
+                Directory.CreateDirectory(dir);
+                RunningVolta.Stop(existing.AllDirs.Concat(new[] { dir }), report, 0.78);
+                // An MSI in the target directory must release its files before replacement.
+                bool sameLegacy = existing.LegacyDirs.Any(d => Places.SameDir(d, dir));
+                if (sameLegacy) foreach (var code in existing.LegacyProducts) RemoveLegacy(code);
+                report(0.85, Text.T.StatusRemovingOld);
+                ReplaceFiles(dir, stage, backup, files);
+                if (!sameLegacy) foreach (var code in existing.LegacyProducts) RemoveLegacy(code);
             }
-
-            // 3. The previous files of this install.
-            report(0.12, Text.T.StatusRemovingOld);
-            RemoveInstalledFiles(dir, keep: null);
-
-            // 4. The new files.
-            var files = Extract(payload, dir, (f) => report(0.15 + 0.78 * f, Text.T.StatusCopying));
+            finally { CleanTemporary(stage); }
 
             // 5. Windows: Apps & Features, shortcuts, volta://, autostart.
             report(0.95, Text.T.StatusShortcuts);
@@ -464,6 +467,107 @@ namespace Volta.Setup
             Native.ShellChanged();
             report(1.0, Text.T.StatusDone);
             Log.Line("installed " + payload.Version + ": " + files.Count + " files");
+        }
+
+        private static void CheckParents(string path)
+        {
+            for (var p = new DirectoryInfo(path); p != null; p = p.Parent)
+            {
+                try
+                {
+                    if ((File.GetAttributes(p.FullName) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Linked installation path");
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+        }
+
+        private static string CheckedPath(string root, string rel)
+        {
+            if (Path.IsPathRooted(rel) || rel.Split('\\').Any(s => s.Length == 0 || s.EndsWith(".") || s.EndsWith(" ") ||
+                s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Regex.IsMatch(s, @"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)", RegexOptions.IgnoreCase)))
+                throw new IOException("Invalid installation entry");
+            var path = Path.GetFullPath(Path.Combine(root, rel));
+            if (!Places.IsUnder(path, root)) throw new IOException("Invalid installation path");
+            CheckParents(path);
+            return path;
+        }
+
+        private static void CleanTemporary(string path)
+        {
+            try { if (Directory.Exists(path)) Directory.Delete(path, true); }
+            catch (Exception e) { Log.Line("temporary directory retained: " + e.GetType().Name); }
+        }
+
+        private static void ReplaceFiles(string dir, string stage, string backup, List<string> files)
+        {
+            Directory.CreateDirectory(dir);
+            var manifest = CheckedPath(dir, Places.ManifestName);
+            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (File.Exists(manifest))
+            {
+                foreach (string line in File.ReadAllLines(manifest, new UTF8Encoding(false, true)))
+                    if (!string.IsNullOrWhiteSpace(line)) owned.Add(line.Replace('/', '\\'));
+                owned.Add(Places.ManifestName);
+            }
+            else if (File.Exists(CheckedPath(dir, "Volta.exe")))
+            {
+                // Unmanifested jpackage installs: only replace matching application paths.
+                foreach (var rel in files)
+                    if (rel.StartsWith(@"app\", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(@"runtime\", StringComparison.OrdinalIgnoreCase) ||
+                        rel == "Volta.exe" || rel == "Volta.ico" || rel == Places.UninstallerName) owned.Add(rel);
+            }
+            var incoming = files.Concat(new[] { Places.ManifestName }).ToList();
+            foreach (var rel in incoming)
+            {
+                var target = CheckedPath(dir, rel);
+                if (Directory.Exists(target) || (File.Exists(target) && !owned.Contains(rel)))
+                    throw new IOException("Installation would overwrite an unrelated file");
+            }
+            var saved = new Stack<string>();
+            var added = new Stack<string>();
+            if (Directory.Exists(backup)) throw new IOException("Backup directory already exists");
+            Directory.CreateDirectory(backup);
+            CheckParents(backup);
+            try
+            {
+                foreach (var rel in owned.OrderByDescending(r => r.Equals("Volta.exe", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var from = CheckedPath(dir, rel);
+                    if (!File.Exists(from)) continue;
+                    var to = CheckedPath(backup, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    File.Move(from, to);
+                    saved.Push(rel);
+                }
+                // Publish the launcher last so the new app never starts with a partial runtime.
+                foreach (var rel in incoming.OrderBy(r => r.Equals("Volta.exe", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var to = CheckedPath(dir, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    File.Move(CheckedPath(stage, rel), to);
+                    added.Push(rel);
+                }
+            }
+            catch
+            {
+                bool restored = true;
+                foreach (var rel in added)
+                {
+                    try { File.Move(CheckedPath(dir, rel), CheckedPath(stage, rel)); }
+                    catch (Exception) { restored = false; }
+                }
+                foreach (var rel in saved)
+                {
+                    try { File.Move(CheckedPath(backup, rel), CheckedPath(dir, rel)); }
+                    catch (Exception) { restored = false; }
+                }
+                if (restored) CleanTemporary(backup);
+                else Log.Line("rollback incomplete; retained " + Path.GetFileName(backup));
+                throw;
+            }
+            CleanTemporary(backup);
         }
 
         private static void RemoveLegacy(string code)
@@ -545,39 +649,87 @@ namespace Volta.Setup
             }
         }
 
+        // Framework 4.7.2 does not verify ZIP checksums when reading entries. Read the
+        // CRCs in central-directory order for the single-volume ZIP32 setup payload.
+        private static uint[] EntryChecksums(Stream stream, int count)
+        {
+            using (var reader = new BinaryReader(stream, Encoding.UTF8, true))
+            {
+                long end = stream.Length - 22;
+                for (; end >= 0 && end >= stream.Length - 65557; end--)
+                {
+                    stream.Position = end;
+                    if (reader.ReadUInt32() != 0x06054b50) continue;
+                    stream.Position = end + 20;
+                    if (stream.Position + 2 + reader.ReadUInt16() == stream.Length) break;
+                }
+                if (end < 0 || end < stream.Length - 65557) throw new InvalidDataException();
+                stream.Position = end + 4;
+                if (reader.ReadUInt32() != 0 || reader.ReadUInt16() != count || reader.ReadUInt16() != count)
+                    throw new InvalidDataException();
+                long size = reader.ReadUInt32(), start = reader.ReadUInt32();
+                if (start + size != end) throw new InvalidDataException();
+                stream.Position = start;
+                var result = new uint[count];
+                for (int i = 0; i < count; ++i)
+                {
+                    if (reader.ReadUInt32() != 0x02014b50) throw new InvalidDataException();
+                    stream.Position += 12;
+                    result[i] = reader.ReadUInt32();
+                    stream.Position += 8;
+                    int extra = reader.ReadUInt16() + reader.ReadUInt16() + reader.ReadUInt16();
+                    stream.Position += 12 + extra;
+                }
+                if (stream.Position != end) throw new InvalidDataException();
+                return result;
+            }
+        }
+
         private static List<string> Extract(Payload payload, string dir, Action<double> progress)
         {
             var written = new List<string>();
-            string root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Places.ManifestName };
+            var table = new uint[256];
+            for (uint i = 0; i < table.Length; i++)
+            {
+                uint c = i;
+                for (int bit = 0; bit < 8; bit++) c = (c >> 1) ^ ((c & 1) == 0 ? 0u : 0xedb88320u);
+                table[i] = c;
+            }
             using (var stream = payload.OpenZip())
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Read, false, Encoding.UTF8))
             {
+                var checksums = EntryChecksums(stream, zip.Entries.Count);
+                int index = 0;
                 long total = Math.Max(1, zip.Entries.Sum(e => e.Length));
                 long done = 0;
                 var buffer = new byte[256 * 1024];
                 foreach (var entry in zip.Entries)
                 {
                     string rel = entry.FullName.Replace('/', '\\');
-                    string path = Path.GetFullPath(Path.Combine(root, rel));
-                    if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new IOException("bad entry " + entry.FullName);
-                    if (rel.EndsWith("\\")) { Directory.CreateDirectory(path); continue; }
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    for (int attempt = 0; ; attempt++)
+                    uint expected = checksums[index++];
+                    if (rel.EndsWith("\\"))
                     {
-                        try
+                        if (entry.Length != 0 || expected != 0) throw new InvalidDataException();
+                        CheckedPath(dir, rel.TrimEnd('\\'));
+                        continue;
+                    }
+                    if (!names.Add(rel)) throw new InvalidDataException("Duplicate payload entry");
+                    string path = CheckedPath(dir, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var input = entry.Open())
+                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        uint crc = uint.MaxValue;
+                        int n;
+                        while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
                         {
-                            using (var input = entry.Open())
-                            using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-                            {
-                                int n;
-                                while ((n = input.Read(buffer, 0, buffer.Length)) > 0) output.Write(buffer, 0, n);
-                            }
-                            break;
+                            if (n > entry.Length - output.Position) throw new InvalidDataException();
+                            for (int i = 0; i < n; i++) crc = table[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
+                            output.Write(buffer, 0, n);
                         }
-                        catch (IOException) when (attempt < 8)
-                        {
-                            Thread.Sleep(500);
-                        }
+                        if (output.Position != entry.Length || ~crc != expected) throw new InvalidDataException("Invalid payload entry");
+                        output.Flush(true);
                     }
                     try { File.SetLastWriteTimeUtc(path, entry.LastWriteTime.UtcDateTime); } catch { }
                     written.Add(rel);
@@ -585,6 +737,10 @@ namespace Volta.Setup
                     progress((double)done / total);
                 }
             }
+            if (payload.Files > 0 && written.Count != payload.Files) throw new InvalidDataException("Incomplete payload");
+            foreach (var required in new[] { "Volta.exe", Places.UninstallerName, @"app\Volta.cfg", @"app\resources\xray.exe", @"runtime\bin\server\jvm.dll" })
+                if (!names.Contains(required) || new FileInfo(Path.Combine(dir, required)).Length == 0)
+                    throw new InvalidDataException("Missing required payload file");
             File.WriteAllLines(Path.Combine(dir, Places.ManifestName), written, new UTF8Encoding(false));
             return written;
         }

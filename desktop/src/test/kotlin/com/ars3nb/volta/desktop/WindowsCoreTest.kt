@@ -75,7 +75,7 @@ class WindowsCoreTest {
         val config = com.google.gson.JsonParser.parseString(ConfigBuilder.build(server, null)).asJsonObject
         val proxy = config.getAsJsonArray("outbounds").map { it.asJsonObject }.first { it.get("tag").asString == "proxy" }
         assertEquals("socks", proxy.get("protocol").asString)
-        val target = proxy.getAsJsonObject("settings").getAsJsonArray("servers")[0].asJsonObject
+        val target = proxy.getAsJsonObject("settings")
         assertEquals("127.0.0.1", target.get("address").asString)
         assertEquals(com.ars3nb.volta.core.helper.ProxyHelper.PORT, target.get("port").asInt)
         com.ars3nb.volta.core.helper.ProxyHelper.init(File(dir, "gone"), null)

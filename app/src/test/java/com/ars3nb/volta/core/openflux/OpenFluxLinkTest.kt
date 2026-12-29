@@ -93,7 +93,7 @@ class OpenFluxLinkTest {
         val server = ConfigParser.parseShareLink(SESSION)!!
         val outbound = ConfigBuilder.outboundFor(server, ConfigBuilder.PROXY_TAG)
         assertEquals("socks", outbound.get("protocol").asString)
-        val target = outbound.getAsJsonObject("settings").getAsJsonArray("servers")[0].asJsonObject
+        val target = outbound.getAsJsonObject("settings")
         assertEquals("127.0.0.1", target.get("address").asString)
         assertEquals(OpenFluxRunner.PORT, target.get("port").asInt)
         assertNull(outbound.get("streamSettings"))

@@ -13,6 +13,7 @@ env:
 
 jobs:
   android:
+    needs: helpers
     if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -101,17 +102,16 @@ jobs:
               raise SystemExit('No JUnit tests executed')
       - name: Validate generated configs with the selected Xray
         run: python .github/scripts/verify.py configs
-      - name: Android GithubDebug APK
+      - name: Android OTA APKs
         if: runner.os == 'Linux'
         run: |
           ./gradlew --no-build-cache --no-configuration-cache \
-            '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:assembleGithubDebug
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/github/debug/*arm64-v8a*.apk
+            '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:assembleGithubDebug :app:assembleGithubRelease
       - name: Windows portable app
         if: runner.os == 'Windows'
         working-directory: desktop
         run: .\gradlew.bat --no-build-cache --no-configuration-cache createDistributable
-      - name: Verify packaged binaries and prepare test build
+      - name: Verify packaged binaries and prepare apk-main OTA assets
         run: python .github/scripts/verify.py package
       - uses: actions/upload-artifact@v5
         with:
@@ -130,6 +130,7 @@ jobs:
           if-no-files-found: error
 
   desktop:
+    needs: helpers
     if: github.ref == 'refs/heads/work/volta-network' && !github.event.deleted
     runs-on: windows-2025
     timeout-minutes: 45

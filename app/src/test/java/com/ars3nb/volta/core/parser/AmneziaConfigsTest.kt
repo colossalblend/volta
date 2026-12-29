@@ -145,7 +145,7 @@ class AmneziaConfigsTest {
 
         val outbound = proxyOutbound(ConfigBuilder.build(server, null))
         assertEquals("socks", outbound.get("protocol").asString)
-        val target = outbound.getAsJsonObject("settings").getAsJsonArray("servers")[0].asJsonObject
+        val target = outbound.getAsJsonObject("settings")
         assertEquals("127.0.0.1", target.get("address").asString)
         assertEquals(ProxyHelper.PORT, target.get("port").asInt)
 

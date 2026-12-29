@@ -17,10 +17,10 @@ android {
         applicationId = "com.ars3nb.volta"
         minSdk = 26
         targetSdk = 36
-        // Every CI build is numbered by its run, so each one is newer than the last and
-        // the in-app updater can tell which build is the latest. Local builds stay at 1.
+        // Workflow counters are independent; OTA builds supply a code above the previous channel build.
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-        versionCode = if (run != null) 100 + run else 1
+        versionCode = System.getenv("VOLTA_VERSION_CODE")?.toInt()?.also { require(it > 0) }
+            ?: if (run != null) 100 + run else 1
         // A release build takes its name from the tag (v1.2.0 → 1.2.0).
         versionName = System.getenv("VOLTA_VERSION_NAME")?.takeIf { it.isNotBlank() }
             ?: if (run != null) "1.1.$run" else "1.1.0-dev"

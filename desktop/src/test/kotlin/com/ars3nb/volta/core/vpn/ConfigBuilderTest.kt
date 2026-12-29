@@ -204,8 +204,7 @@ class ConfigBuilderTest {
 
         assertEquals("vless", proxy.get("protocol").asString)
         val user = proxy.getAsJsonObject("settings")
-            .getAsJsonArray("vnext")[0].asJsonObject
-            .getAsJsonArray("users")[0].asJsonObject
+        assertFalse(user.has("vnext"))
         assertEquals("xtls-rprx-vision", user.get("flow").asString)
 
         val reality = proxy.getAsJsonObject("streamSettings").getAsJsonObject("realitySettings")
@@ -286,8 +285,7 @@ class ConfigBuilderTest {
         )
         assertEquals("socks", socks.get("protocol").asString)
         val user = socks.getAsJsonObject("settings")
-            .getAsJsonArray("servers")[0].asJsonObject
-            .getAsJsonArray("users")[0].asJsonObject
+        assertFalse(user.has("servers"))
         assertEquals("bob", user.get("user").asString)
 
         val ss = proxyOutbound(
@@ -306,7 +304,7 @@ class ConfigBuilderTest {
         assertEquals("shadowsocks", ss.get("protocol").asString)
         assertEquals(
             "aes-256-gcm",
-            ss.getAsJsonObject("settings").getAsJsonArray("servers")[0]
+            ss.getAsJsonObject("settings")
                 .asJsonObject.get("method").asString
         )
     }

@@ -376,7 +376,27 @@ object ConfigBuilder {
      * One proxy outbound for [server]. A verbatim JSON import wins over the
      * field-by-field build so exotic provider configs survive untouched.
      */
-    fun outboundFor(server: ServerEntity, tag: String): JsonObject {
+    fun outboundFor(server: ServerEntity, tag: String): JsonObject = flatSettings(buildOutbound(server, tag))
+
+    // Xray 26.12 removed nested peers. Only mutate the runtime copy, never the subscription.
+    private fun flatSettings(outbound: JsonObject): JsonObject {
+        val key = when (outbound.get("protocol")?.asString?.lowercase()) {
+            "vless", "vmess" -> "vnext"
+            "socks", "http", "trojan", "shadowsocks" -> "servers"
+            else -> return outbound
+        }
+        val settings = outbound.getAsJsonObject("settings") ?: return outbound
+        val peers = settings.remove(key) ?: return outbound
+        val peer = peers.asJsonArray.single().asJsonObject
+        val users = peer.remove("users")?.asJsonArray
+        peer.entrySet().forEach { (k, v) -> settings.add(k, v) }
+        if (users != null && users.size() > 0) {
+            users.single().asJsonObject.entrySet().forEach { (k, v) -> settings.add(k, v) }
+        }
+        return outbound
+    }
+
+    private fun buildOutbound(server: ServerEntity, tag: String): JsonObject {
         rawOutbound(server)?.let { raw ->
             raw.addProperty("tag", tag)
             return raw
@@ -706,7 +726,7 @@ object ConfigBuilder {
 
             wanted.mapNotNull { tag -> byTag[tag]?.deepCopy()?.let(::dropRetired) }
                 .filter { it.get("tag")?.asString != primaryTag }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).map(::flatSettings)
     }
 
     private fun isProxyOutbound(outbound: JsonObject): Boolean {
