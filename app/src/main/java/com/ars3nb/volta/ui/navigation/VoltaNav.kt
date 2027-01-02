@@ -74,6 +74,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -219,7 +220,7 @@ private fun FullApp(
                         androidx.compose.material3.NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
                             listOf(TABS.first(), TABS.last()).forEach { tab ->
                                 val active = tab.route == current
-                                androidx.compose.material3.NavigationBarItem(
+                                NavigationBarItem(
                                     selected = active, onClick = { nav.openTab(current, tab.route) },
                                     icon = { Icon(if (active) tab.chosenIcon else tab.icon, null) },
                                     label = { Text(stringResource(tab.label)) },
