@@ -99,7 +99,7 @@ class VoltaVpnService : VpnService() {
          * already up, so the first look comes after a moment, and a node that can't load
          * a page within a few seconds is no node to stay on while the user watches.
          */
-        private const val SWITCH_FIRST_PROBE_MS = 300L
+        private const val HANDOVER_ATTEMPTS = 2
         private const val SWITCH_ATTEMPTS = 3
         private const val SWITCH_RETRY_PAUSE_MS = 700L
 
@@ -412,7 +412,8 @@ class VoltaVpnService : VpnService() {
         if (network != null && pausedStart != null) {
             resumeStart()
         } else if (network != null && runningPlan != null) {
-            startHealthCheck(UiText.of(R.string.home_vpn_network_changed), initialDelayMs = 1_000)
+            initialExitJob?.cancel()
+            startHealthCheck(UiText.of(R.string.home_vpn_network_changed), handover = 0)
         }
     }
 
@@ -759,8 +760,8 @@ class VoltaVpnService : VpnService() {
     @Synchronized
     private fun startHealthCheck(
         reason: UiText,
-        initialDelayMs: Long = 2_500,
-        stall: TunnelStallPolicy.Signal? = null
+        stall: TunnelStallPolicy.Signal? = null,
+        handover: Int? = null
     ) {
         val plan = runningPlan ?: return
         if (wanted !== plan || !tunnelActive.get() || destroyed) return
@@ -771,23 +772,28 @@ class VoltaVpnService : VpnService() {
         val starting = _state.value == VpnConnectionState.CONNECTING && lastGoodPlan == null
         val client = when {
             stall != null -> stallProbeClient
-            switched || starting -> switchProbeClient
+            switched || starting || handover != null -> switchProbeClient
             else -> probeClient
         }
         val attempts = when {
             stall != null -> STALL_ATTEMPTS
+            handover != null -> HANDOVER_ATTEMPTS
             switched -> SWITCH_ATTEMPTS
             else -> HEALTH_ATTEMPTS
         }
         activeChecks.incrementAndGet()
         healthJob = scope.launch {
-            delay(initialDelayMs)
+            if (handover != null) delay(handoverDelayMs(handover))
             if (!check.selectionValid()) {
                 if (check.selected()) discardObsolete(check)
                 return@launch
             }
             val ok = verifyTunnel(
-                attempts, if (switched || starting || stall != null) SWITCH_RETRY_PAUSE_MS else 2_500,
+                attempts, when {
+                    handover != null -> 350L
+                    switched || starting || stall != null -> SWITCH_RETRY_PAUSE_MS
+                    else -> 2_500L
+                },
                 { tunnelActive.get() && check.current() && stall?.current != false }
             ) { probeThroughTunnel(client) } ?: run {
                 if (isActive && check.selected() && check.selection != selectionRevision.get()) {
@@ -800,7 +806,7 @@ class VoltaVpnService : VpnService() {
                 return@launch
             }
             if (!ok) {
-                if (isActive) reportBroken(reason, check, switched, stall, fromProbe = true)
+                if (isActive) reportBroken(reason, check, switched, stall, fromProbe = true, handover = handover)
                 return@launch
             }
             synchronized(this@VoltaVpnService) {
@@ -883,7 +889,6 @@ class VoltaVpnService : VpnService() {
     private fun monitorCore(attempt: Attempt, switching: Boolean) {
         if (!attempt.canStart()) return
         refreshDefaultPath()
-        if (!callbackRegistered && usablePath == null) return fail(UiText.of(R.string.home_vpn_network_changed))
         runningPlan = attempt.plan
         tunnelActive.set(true)
         _checkingExit.value = true
@@ -892,11 +897,11 @@ class VoltaVpnService : VpnService() {
         watchdogJob = scope.launch { watchdog(attempt) }
         if (switching) switchPending = attempt.plan
         if (usablePath == null) {
+            _waitingForNetwork.value = true
             finishSwitch(attempt.plan)
             return
         }
-        val delayMs = if (attempt.path != networkRevision) 1_000L else SWITCH_FIRST_PROBE_MS
-        startHealthCheck(UiText.of(R.string.home_server_not_responding), delayMs)
+        startHealthCheck(UiText.of(R.string.home_server_not_responding))
     }
 
     private fun watchInitialExit(attempt: Attempt, paused: Boolean = false) {
@@ -915,8 +920,10 @@ class VoltaVpnService : VpnService() {
                     continue
                 }
                 if (SystemClock.elapsedRealtime() - started < INITIAL_EXIT_LIMIT_MS) continue
+                val timedPath = networkRevision
                 enqueue {
                     synchronized(this@VoltaVpnService) {
+                        if (timedPath != networkRevision && !paused) return@enqueue
                         if (!hasUnderlyingNetwork()) {
                             if (pending()) watchInitialExit(attempt, paused)
                             return@enqueue
@@ -1253,7 +1260,7 @@ class VoltaVpnService : VpnService() {
                     synchronized(this) {
                         if (_state.value == VpnConnectionState.CONNECTING && attempt.selected() &&
                             healthJob?.isActive != true && recoveryJob?.isActive != true
-                        ) startHealthCheck(UiText.of(R.string.home_server_not_responding), 0)
+                        ) startHealthCheck(UiText.of(R.string.home_server_not_responding))
                     }
                 }
                 continue
@@ -1270,7 +1277,7 @@ class VoltaVpnService : VpnService() {
                 continue
             }
             if (path == networkRevision && selection == selectionRevision.get() && attempt.selected()) {
-                startHealthCheck(UiText.of(R.string.home_vpn_server_stopped_answering), 0, stall = signal)
+                startHealthCheck(UiText.of(R.string.home_vpn_server_stopped_answering), stall = signal)
             }
         }
     }
@@ -1287,7 +1294,8 @@ class VoltaVpnService : VpnService() {
         check: Attempt,
         switched: Boolean = false,
         stall: TunnelStallPolicy.Signal? = null,
-        fromProbe: Boolean = false
+        fromProbe: Boolean = false,
+        handover: Int? = null
     ) {
         if (!check.selected() || !tunnelActive.get() || recoveryJob?.isActive == true || usablePath == null ||
             check.path != networkRevision || check.selection != selectionRevision.get()
@@ -1297,7 +1305,8 @@ class VoltaVpnService : VpnService() {
         recoveryJob = enqueue {
             if (!check.current() || !tunnelActive.get() || stall?.current == false) return@enqueue
             publishExit(check.plan, verified = false)
-            if (switched || switchPending === check.plan) switchFailed(check, reason) else failOver(reason, check, stall)
+            if (switched || switchPending === check.plan) switchFailed(check, reason)
+            else failOver(reason, check, stall, handover)
         }
         recoveryJob?.invokeOnCompletion { activeChecks.decrementAndGet() }
     }
@@ -1306,15 +1315,25 @@ class VoltaVpnService : VpnService() {
      * Holding the connect lock: the next node the repository picks in place of the one
      * in use (it stays in the group the mode asks for), or the error when there is none.
      */
-    private suspend fun failOver(reason: UiText, check: Attempt, stall: TunnelStallPolicy.Signal? = null) {
+    private suspend fun failOver(reason: UiText, check: Attempt, stall: TunnelStallPolicy.Signal? = null, handover: Int? = null) {
         currentCoroutineContext().ensureActive()
         if (!check.current() || stall?.current == false) return
+        fun noReplacement() {
+            if (stall != null || !check.current()) return
+            if (handover == null) return fail(reason)
+            synchronized(this) {
+                if (!check.current() || runningPlan !== check.plan) return
+                // Keep the existing TUN while the new route settles. A new request cancels this job.
+                _waitingForNetwork.value = true
+                startHealthCheck(reason, handover = (handover + 1).coerceAtMost(5))
+            }
+        }
         val provider = failoverProvider
         if (provider != null && failoverAttempts < MAX_FAILOVERS) {
             val failedId = check.plan.serverId
             val failedName = check.plan.serverName
             return withCurrentReplacement(
-                700L * (failoverAttempts + 1),
+                if (handover != null) 0L else 700L * (failoverAttempts + 1),
                 { check.current() && stall?.current != false },
                 {
                     try {
@@ -1328,7 +1347,7 @@ class VoltaVpnService : VpnService() {
                 }
             ) { plan ->
                 if (plan == null) {
-                    if (stall == null) fail(reason)
+                    noReplacement()
                     return@withCurrentReplacement
                 }
                 failoverAttempts++
@@ -1339,7 +1358,7 @@ class VoltaVpnService : VpnService() {
                 moveTo(plan.copy(origin = SwitchOrigin.AUTO), check.seq, check)
             }
         }
-        if (stall == null && check.current()) fail(reason)
+        noReplacement()
     }
 
     private fun fail(message: UiText) {
@@ -1511,6 +1530,12 @@ class VoltaVpnService : VpnService() {
 }
 
 private const val INITIAL_EXIT_LIMIT_MS = 15_000L
+
+internal fun handoverDelayMs(retries: Int): Long = when {
+    retries <= 0 -> 0L
+    retries >= 5 -> 15_000L
+    else -> 1_000L shl (retries - 1)
+}
 
 internal suspend fun retryOfflineStart(wait: suspend (Long) -> Unit, start: suspend () -> Boolean) {
     var pause = 1_000L

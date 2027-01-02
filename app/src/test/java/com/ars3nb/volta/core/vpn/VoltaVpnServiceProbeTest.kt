@@ -20,6 +20,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoltaVpnServiceProbeTest {
+    @Test fun handoverRetriesBackOffWithoutClosingTheTunnelOrCyclingNodes() {
+        assertEquals(0L, handoverDelayMs(0))
+        assertEquals(1_000L, handoverDelayMs(1))
+        assertEquals(2_000L, handoverDelayMs(2))
+        assertEquals(15_000L, handoverDelayMs(12))
+        assertEquals(15_000L, handoverDelayMs(Int.MAX_VALUE))
+    }
+
+    @Test fun aSuccessfulFirstProbeDoesNotWaitForAnotherAttempt() = runBlocking {
+        var probes = 0
+        val result = verifyTunnel(2, 350, { true }) { probes++; true }
+        assertEquals(true, result)
+        assertEquals(1, probes)
+    }
+
     @Test fun offlineKeepsRetryingUntilTheSameRequestStarts() = runBlocking {
         val waits = mutableListOf<Long>()
         var calls = 0

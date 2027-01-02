@@ -1402,12 +1402,12 @@ class VoltaRepository(private val context: Context) {
         attempt: Attempt, scope: BalancerScope, quick: Boolean, instant: Boolean = false,
         exclude: Long? = null, reuseNetworkMs: Long = 0, onPhase: (AutoBalancer.Phase) -> Unit = {},
         network: NetworkProbe.Outcome? = null, confirmedId: Long? = null,
-        starting: Boolean = false
+        startupPool: List<ServerEntity>? = null
     ): Measurement {
         val battery = prefs.batterySaver.first()
         val probe = NetworkProbe(battery)
         val balancer = AutoBalancer(PingEngine(context, batterySaver = battery), probe)
-        val pool = serverDao.getAll().filter { attempt.policy.allows(it, scope) && it.id != exclude }
+        val pool = (startupPool ?: serverDao.getAll()).filter { attempt.policy.allows(it, scope) && it.id != exclude }
         val candidates = if (exclude == null) pool else recoveryCandidates(pool, synchronized(gate) { failedIds.toSet() })
         val current = attempt.selected?.takeIf { node -> candidates.any { it.id == node.id } }
         val job = currentCoroutineContext()[Job]
@@ -1438,7 +1438,7 @@ class VoltaRepository(private val context: Context) {
             quick = quick,
             knownNetwork = if (exclude != null) outcome?.copy(regime = NetworkRegime.UNKNOWN) else outcome,
             instant = instant && exclude == null,
-            startingOnActivePath = starting && online() && !isConnected(),
+            startingOnActivePath = startupPool != null && online() && !isConnected(),
             confirmedId = confirmedId
         )
         attempt.validate()
@@ -1706,7 +1706,7 @@ class VoltaRepository(private val context: Context) {
             publish(attempt.stamp) { onPhase(AutoBalancer.Phase.PROBING_NETWORK) }
             return checkLive(attempt, live, fresh = true)
         }
-        val result = measure(attempt, scope, quick = true, instant = !fresh, starting = true,
+        val result = measure(attempt, scope, quick = true, instant = !fresh, startupPool = allowed,
             reuseNetworkMs = if (fresh) 0 else CONNECT_MEMO_TTL_MS, onPhase = onPhase)
         if (result.decision.selected == null && result.network?.hasAnyNetwork == false &&
             (result.decision.retryLater || result.decision.ranked.isNotEmpty())) {
