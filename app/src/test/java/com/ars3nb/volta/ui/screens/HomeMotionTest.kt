@@ -89,6 +89,9 @@ class HomeMotionTest {
         home(VoltaUiState(selectedServer = node, servers = listOf(node)), atlas = true)
         compose.onNodeWithText("Italy").performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.servers_search_hint), useUnmergedTree = true).assertExists()
+        val expand = compose.activity.getString(R.string.servers_expand)
+        compose.onNodeWithContentDescription(expand).performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.servers_collapse)).assertExists()
     }
 
     private fun home(state: VoltaUiState, atlas: Boolean = false, toggle: () -> Unit = {}) {

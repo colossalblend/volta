@@ -67,6 +67,7 @@ class AppPreferences(private val context: Context) {
         val reconnectAfterUpdate = booleanPreferencesKey("reconnect_after_update")
         val autoBySubscription = booleanPreferencesKey("auto_by_subscription")
         val autoSubscription = longPreferencesKey("auto_subscription")
+        val autoCountry = stringPreferencesKey("auto_country")
         val serversPool = stringPreferencesKey("servers_pool")
         val serversQuery = stringPreferencesKey("servers_query")
         val serversSort = stringPreferencesKey("servers_sort")
@@ -91,6 +92,15 @@ class AppPreferences(private val context: Context) {
 
     /** The subscription the auto modes pick from; 0: every subscription. */
     val autoSubscription: Flow<Long> = context.dataStore.data.map { it[Keys.autoSubscription] ?: 0L }
+    val autoCountry = context.dataStore.data.map { it[Keys.autoCountry].orEmpty() }
+
+    suspend fun setAutoCountry(code: String, mode: ConnectMode) {
+        require(mode != ConnectMode.MANUAL)
+        context.dataStore.edit {
+            it[Keys.autoCountry] = code
+            it[Keys.connectMode] = mode.name
+        }
+    }
 
     suspend fun setAutoSubscription(subscriptionId: Long) {
         context.dataStore.edit { it[Keys.autoSubscription] = subscriptionId.coerceAtLeast(0) }
@@ -198,7 +208,10 @@ class AppPreferences(private val context: Context) {
     val gaming: Flow<Boolean> = context.dataStore.data.map { it[Keys.gaming] ?: false }
     val classic = context.dataStore.data.map { it[Keys.classic] ?: false }
     suspend fun setClassic(value: Boolean) {
-        context.dataStore.edit { it[Keys.classic] = value }
+        context.dataStore.edit {
+            it[Keys.classic] = value
+            if (value) it.remove(Keys.autoCountry)
+        }
     }
 
     suspend fun setGaming(enabled: Boolean) {
@@ -220,7 +233,10 @@ class AppPreferences(private val context: Context) {
     val simpleMode: Flow<Boolean> = context.dataStore.data.map { it[Keys.simpleMode] ?: false }
 
     suspend fun setSimpleMode(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.simpleMode] = enabled }
+        context.dataStore.edit {
+            it[Keys.simpleMode] = enabled
+            if (enabled) it.remove(Keys.autoCountry)
+        }
     }
 
     suspend fun setAutoRecheck(enabled: Boolean) {
@@ -234,7 +250,10 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setConnectMode(mode: ConnectMode) {
-        context.dataStore.edit { it[Keys.connectMode] = mode.name }
+        context.dataStore.edit {
+            it[Keys.connectMode] = mode.name
+            if (mode == ConnectMode.MANUAL) it.remove(Keys.autoCountry)
+        }
     }
 
     suspend fun setRefreshOnLaunch(enabled: Boolean) {

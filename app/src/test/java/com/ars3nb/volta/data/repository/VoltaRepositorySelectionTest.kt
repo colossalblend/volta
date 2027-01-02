@@ -11,6 +11,7 @@ import com.ars3nb.volta.data.model.SubscriptionEntity
 import com.ars3nb.volta.data.prefs.dataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -23,6 +24,23 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = Application::class)
 class VoltaRepositorySelectionTest {
+    @Test fun replacementStaysInCountryUntilAutoIsRestored(): Unit = runBlocking {
+        val first = dao.insert(home.copy(remark = "🇦🇱 Albania", isSelected = true))
+        val second = dao.insert(home.copy(remark = "🇦🇱 Албания", address = "192.0.2.3"))
+        dao.insert(home.copy(remark = "🇩🇪 Germany", address = "192.0.2.4", ewmaMs = 1))
+        repo.setAutoCountry("AL", ConnectMode.AUTO_HOME_LTE)
+        repo.deleteServer(first)
+        assertEquals(second, dao.getSelected()?.id)
+        repo.deleteServer(second)
+        assertNull(dao.getSelected())
+        assertEquals("AL", repo.autoCountry.first())
+        repo.setAutoCountry("", ConnectMode.AUTO_HOME_LTE)
+        assertEquals("", repo.autoCountry.first())
+        repo.setAutoCountry("DE", ConnectMode.AUTO_HOME)
+        repo.setConnectMode(ConnectMode.MANUAL)
+        assertEquals("", repo.autoCountry.first())
+    }
+
     @Test fun reserveExpiresAndCannotCrossRoutesOrSubscriptionEdits() {
         val route = RepositoryRoute(1, "wifi")
         val node = ServerEntity(id = 3, subscriptionId = 7, remark = "Berlin", address = "test.invalid", port = 443)

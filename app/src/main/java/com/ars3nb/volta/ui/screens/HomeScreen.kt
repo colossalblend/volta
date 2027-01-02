@@ -160,6 +160,7 @@ fun HomeScreen(
     val mode by vm.connectMode.collectAsStateWithLifecycle()
     val gaming by vm.gaming.collectAsStateWithLifecycle()
     val classic by vm.classic.collectAsStateWithLifecycle()
+    val country by vm.autoCountry.collectAsStateWithLifecycle()
     val hideBalancers by vm.hideBalancers.collectAsStateWithLifecycle()
     val measured by vm.measuredDecision.collectAsStateWithLifecycle()
     val spread = remember(measured, selectedId) {
@@ -183,6 +184,8 @@ fun HomeScreen(
 
     HomeContent(
         atlas = !classic && !LocalTv.current,
+        country = country,
+        onCountry = vm::selectCountry,
         hideBalancers = hideBalancers,
         onServer = vm::selectServer,
         state = state,
@@ -268,6 +271,8 @@ fun HomeContent(
     onGaming: (Boolean) -> Unit = {},
     spreadMs: Long? = null,
     atlas: Boolean = false,
+    country: String = "",
+    onCountry: (String, ConnectMode) -> Unit = { _, _ -> },
     hideBalancers: Boolean = true,
     onServer: (Long) -> Unit = {},
     livePing: LiveCheck? = null,
@@ -285,12 +290,13 @@ fun HomeContent(
     }
     val subscriptionOf = remember(state.subscriptions) { state.subscriptions.associateBy { it.id } }
     // The choice is offered with two subscriptions or more, in an auto mode.
-    val limitShown = autoBySubscription && state.subscriptions.size >= 2 && mode != ConnectMode.MANUAL
-    val limit = remember(autoSubscription, autoBySubscription, mode, subscriptionOf) {
+    val pickerMode = if (atlas && mode == ConnectMode.MANUAL) ConnectMode.AUTO_HOME_LTE else mode
+    val limitShown = autoBySubscription && state.subscriptions.size >= 2 && pickerMode != ConnectMode.MANUAL
+    val limit = remember(autoSubscription, autoBySubscription, pickerMode, subscriptionOf) {
         SubscriptionScope.effective(
             chosen = autoSubscription,
             enabled = autoBySubscription,
-            mode = mode,
+            mode = pickerMode,
             simpleMode = false,
             subscriptionIds = subscriptionOf.keys
         )
@@ -310,6 +316,7 @@ fun HomeContent(
     var picker by remember { mutableStateOf(false) }
     if (atlas && picker && hasServers) {
         AtlasPicker(state, mode, homeCount, lteCount, hideBalancers,
+            limit = limit, country = country, onCountry = { code, group -> picker = false; onCountry(code, group) },
             onDismiss = { picker = false }, onAll = { picker = false; onOpenServers() },
             onMode = { picker = false; onSelectMode(it) }, onServer = { picker = false; onServer(it) },
             onLteMissing = { picker = false; onLteMissing() }) {
@@ -428,7 +435,8 @@ fun HomeContent(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                VoltaChip(atlasModeLabel(mode), selected = true, onClick = { picker = true })
+                                val flag = if (country.isEmpty()) "" else com.ars3nb.volta.core.server.Countries.byCode(country).flag + " "
+                                VoltaChip(flag + atlasModeLabel(mode), selected = true, onClick = { picker = true })
                                 if (mode != ConnectMode.MANUAL) VoltaChip(
                                     text = stringResource(R.string.servers_filter_gaming), selected = gaming,
                                     icon = Icons.Rounded.SportsEsports, onClick = { onGaming(!gaming) }

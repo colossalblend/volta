@@ -31,6 +31,7 @@ import com.ars3nb.volta.core.routing.RoutingEngine
 import com.ars3nb.volta.core.routing.RoutingNames
 import com.ars3nb.volta.core.routing.RoutingResolver
 import com.ars3nb.volta.core.server.ServerClassifier
+import com.ars3nb.volta.core.server.Countries
 import com.ars3nb.volta.core.vpn.CertPins
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.core.vpn.DeviceState
@@ -248,9 +249,10 @@ class VoltaRepository(private val context: Context) {
     }.distinctUntilChanged()
 
     /** A missing group must never widen a user-specified subscription. */
-    private data class Policy(val mode: ConnectMode, val limit: Long?, val simple: Boolean) {
+    private data class Policy(val mode: ConnectMode, val limit: Long?, val simple: Boolean, val country: String) {
         fun allows(server: ServerEntity, scope: BalancerScope? = mode.scope): Boolean =
             ServerClassifier.isAutoCandidate(server) && (limit == null || server.subscriptionId == limit) &&
+                (country.isEmpty() || Countries.of(server.remark).code == country) &&
                 when (scope) {
                     BalancerScope.NORMAL -> server.role == ServerRole.NORMAL
                     BalancerScope.BYPASS -> server.role == ServerRole.BYPASS_WHITELIST
@@ -261,11 +263,14 @@ class VoltaRepository(private val context: Context) {
     private suspend fun policy(): Policy {
         val simple = prefs.simpleMode.first()
         val mode = if (simple) ConnectMode.AUTO_HOME_LTE else prefs.connectMode.first()
-        return Policy(mode, autoLimit(mode), simple)
+        val country = if (simple || mode == ConnectMode.MANUAL) "" else prefs.autoCountry.first()
+        return Policy(mode, autoLimit(mode), simple, country)
     }
 
     val autoBySubscription = prefs.autoBySubscription
     val autoSubscription = prefs.autoSubscription
+    val autoCountry = prefs.autoCountry
+    suspend fun setAutoCountry(code: String, mode: ConnectMode) = changeSelection { prefs.setAutoCountry(code, mode) }
 
     suspend fun setAutoBySubscription(v: Boolean) = changeSelection { prefs.setAutoBySubscription(v) }
     suspend fun setAutoSubscription(id: Long) = changeSelection { prefs.setAutoSubscription(id) }

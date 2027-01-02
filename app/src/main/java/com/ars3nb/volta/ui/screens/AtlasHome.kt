@@ -3,7 +3,16 @@ package com.ars3nb.volta.ui.screens
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerClassifier
+import com.ars3nb.volta.ui.components.SignalBars
+import com.ars3nb.volta.ui.components.serversCount
+import java.text.Collator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,12 +25,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,7 +49,6 @@ import com.ars3nb.volta.ui.ConnectPhase
 import com.ars3nb.volta.ui.VoltaUiState
 import com.ars3nb.volta.ui.components.ModeSelector
 import com.ars3nb.volta.ui.components.ServerRow
-import com.ars3nb.volta.ui.components.flagOf
 import com.ars3nb.volta.ui.components.shownSubscriptionName
 import com.ars3nb.volta.ui.theme.rememberReducedMotion
 
@@ -47,35 +60,81 @@ internal fun atlasModeLabel(mode: ConnectMode) = stringResource(when (mode) {
     ConnectMode.MANUAL -> R.string.home_mode_manual_short
 })
 
-// Orthographic land mask derived from Natural Earth 1:110m (public domain).
-// The globe is decorative; the flag is the provider's label, not a geolocation fix.
+// Natural Earth (public domain): 1:110m land samples in centidegrees, 1:10m country labels.
+private class Earth(resources: android.content.res.Resources) {
+    val labels = resources.openRawResource(R.raw.atlas_labels).bufferedReader().useLines { lines ->
+        lines.associate { line ->
+            val (code, lat, lon) = line.split(' ')
+            code to Offset(lon.toFloat(), lat.toFloat())
+        }
+    }
+    val points = resources.openRawResource(R.raw.atlas_land).use { stream ->
+        val data = java.nio.ByteBuffer.wrap(stream.readBytes())
+        val xyz = FloatArray(data.remaining() / 4 * 3)
+        for (i in xyz.indices step 3) {
+            val lat = Math.toRadians(data.short / 100.0)
+            val lon = Math.toRadians(data.short / 100.0)
+            xyz[i] = (cos(lat) * cos(lon)).toFloat()
+            xyz[i + 1] = (cos(lat) * sin(lon)).toFloat()
+            xyz[i + 2] = sin(lat).toFloat()
+        }
+        xyz
+    }
+}
+
 @Composable
 internal fun AtlasGlobe(connected: Boolean, remark: String?, working: Boolean) {
+    val resources = LocalContext.current.resources
+    val earth by produceState<Earth?>(null, resources) { value = withContext(Dispatchers.IO) { Earth(resources) } }
+    val model = earth ?: return
+    val target = remember(connected, remark, model) {
+        if (connected && remark != null) model.labels[Countries.of(remark).code] else null
+    }
+    val xy = remember(model) { FloatArray(model.points.size / 3 * 2) }
+    val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    } }
     val still = rememberReducedMotion()
     val scale by animateFloatAsState(when {
         connected -> 1.65f
         working -> 1.32f
         else -> 1.12f
     }, if (still) snap() else tween(720), label = "globeZoom")
-    val angle by animateFloatAsState(when {
-        connected -> 0f
-        working -> -10f
-        else -> -24f
-    }, if (still) snap() else tween(720), label = "globeTurn")
+    val longitude by animateFloatAsState(target?.let { it.x - 24f } ?: 22f, if (still) snap() else tween(720), label = "longitude")
+    // Keep the destination above the central button, even for equatorial countries.
+    val latitude by animateFloatAsState(target?.let { it.y - 27f } ?: 47f,
+        if (still) snap() else tween(720), label = "latitude")
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer {
-            scaleX = scale; scaleY = scale; rotationZ = angle
-        }.clip(CircleShape).background(Brush.radialGradient(listOf(
-            colors.background, colors.background, colors.onBackground.copy(alpha = 0.075f)
-        )))) {
-            Image(painterResource(R.drawable.atlas_earth), null, Modifier.fillMaxSize(),
-                colorFilter = ColorFilter.tint(colors.onBackground.copy(alpha = if (connected) 0.46f else 0.25f)))
-        }
-        if (connected && remark != null) {
-            val flag = remember(remark) { flagOf(remark) }
-            if (flag.isNotBlank()) Text(flag, Modifier.align(Alignment.CenterEnd).padding(end = 32.dp)
-                .background(colors.surface, CircleShape).padding(10.dp), style = MaterialTheme.typography.titleLarge)
+        Canvas(Modifier.fillMaxSize()) {
+            val radius = size.minDimension * scale / 2f
+            val lon = Math.toRadians(longitude.toDouble()).toFloat()
+            val lat = Math.toRadians(latitude.toDouble()).toFloat()
+            val c = cos(lon); val s = sin(lon); val a = cos(lat); val b = sin(lat)
+            drawCircle(Brush.radialGradient(listOf(Color.Transparent, colors.onBackground.copy(alpha = .09f)),
+                center, radius), radius)
+            val xyz = model.points
+            var count = 0
+            for (i in xyz.indices step 3) {
+                val front = c * xyz[i] + s * xyz[i + 1]
+                if (a * front + b * xyz[i + 2] <= 0f) continue
+                xy[count++] = center.x + radius * (c * xyz[i + 1] - s * xyz[i])
+                xy[count++] = center.y - radius * (a * xyz[i + 2] - b * front)
+            }
+            paint.color = colors.onBackground.copy(alpha = if (connected) .42f else .24f).toArgb()
+            paint.strokeWidth = radius * .012f
+            drawIntoCanvas { it.nativeCanvas.drawPoints(xy, 0, count, paint) }
+            if (target != null) {
+                val y = Math.toRadians(target.y.toDouble()).toFloat()
+                val delta = Math.toRadians(target.x.toDouble()).toFloat() - lon
+                val front = cos(y) * cos(delta)
+                if (a * front + b * sin(y) > 0f) {
+                    val pin = center + Offset(cos(y) * sin(delta), b * front - a * sin(y)) * radius
+                    drawCircle(Color(0x554394FF), 19.dp.toPx(), pin)
+                    drawCircle(Color.White, 9.dp.toPx(), pin)
+                    drawCircle(Color(0xFF167AFF), 6.dp.toPx(), pin)
+                }
+            }
         }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
             0f to colors.background, .3f to Color.Transparent, .63f to Color.Transparent, 1f to colors.background
@@ -133,21 +192,43 @@ internal fun AtlasPower(
 @Composable
 internal fun AtlasPicker(
     state: VoltaUiState, mode: ConnectMode, home: Int, lte: Int, hideBalancers: Boolean,
+    limit: Long?, country: String, onCountry: (String, ConnectMode) -> Unit,
     onDismiss: () -> Unit, onAll: () -> Unit, onMode: (ConnectMode) -> Unit,
     onServer: (Long) -> Unit, onLteMissing: () -> Unit, subscriptions: @Composable () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var pending by remember(mode) { mutableStateOf(mode) }
-    var chosen by remember { mutableStateOf<Long?>(null) }
-    val rows = remember(state.servers, hideBalancers, query) {
-        val term = query.trim()
+    var chosen by remember(limit) { mutableStateOf<Long?>(null) }
+    var expanded by remember(limit, query) { mutableStateOf<String?>(null) }
+    val group = if (pending == ConnectMode.MANUAL) ConnectMode.AUTO_HOME_LTE else pending
+    val resources = LocalContext.current.resources
+    val locale = LocalConfiguration.current.locales[0]
+    val countries = remember(state.servers, hideBalancers, limit, group, locale) {
+        val collator = Collator.getInstance(locale)
         state.servers.filter {
-            (!hideBalancers || it.role != ServerRole.AUTO) &&
-                (it.remark.contains(term, true) || it.address.contains(term, true))
-        }.sortedBy { it.remark }
+            (limit == null || it.subscriptionId == limit) && (!hideBalancers || it.role != ServerRole.AUTO) &&
+                when (group) {
+                    ConnectMode.AUTO_HOME -> it.role == ServerRole.NORMAL
+                    ConnectMode.AUTO_LTE -> it.role == ServerRole.BYPASS_WHITELIST
+                    else -> true
+                }
+        }.groupBy { Countries.of(it.remark) }.map { (place, nodes) ->
+            Triple(place, Countries.name(resources, place.code), nodes.sortedBy { it.latencyMs.takeIf { ms -> ms > 0 } ?: Long.MAX_VALUE })
+        }.sortedWith { a, b ->
+            val last = (a.first == Countries.UNKNOWN).compareTo(b.first == Countries.UNKNOWN)
+            if (last == 0) collator.compare(a.second, b.second) else last
+        }
+    }
+    val rows = remember(countries, query) {
+        val term = query.trim()
+        countries.mapNotNull { (place, name, nodes) ->
+            val matching = if (name.contains(term, true) || place.code.equals(term, true)) nodes else
+                nodes.filter { it.remark.contains(term, true) || it.address.contains(term, true) }
+            if (matching.isEmpty()) null else Triple(place, name, matching)
+        }
     }
     val names = state.subscriptions.associate { it.id to shownSubscriptionName(it) }
-    val candidate = chosen?.takeIf { id -> rows.any { it.id == id } }
+    val candidate = chosen?.takeIf { id -> rows.any { row -> row.third.any { it.id == id } } }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(horizontal = 16.dp).imePadding(),
@@ -159,17 +240,49 @@ internal fun AtlasPicker(
                     subscriptions()
                 }
                 item {
-                    OutlinedTextField(query, { query = it; chosen = null; pending = mode },
+                    OutlinedTextField(query, { query = it; chosen = null },
                         Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape,
                         placeholder = { Text(stringResource(R.string.servers_search_hint)) })
                 }
+                if (query.isBlank()) item {
+                    TextButton(onClick = { onCountry("", group) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.shortcut_auto) + if (country.isEmpty() && mode != ConnectMode.MANUAL) "  ✓" else "")
+                    }
+                }
                 if (rows.isEmpty()) item { Text(stringResource(R.string.servers_nothing_found_text)) }
-                items(rows, key = { it.id }) { node ->
-                    val supported = remember(node) { ConfigBuilder.canDial(node) }
-                    ServerRow(server = node, selected = node.id == (candidate ?: state.selectedServer?.id),
-                        subscriptionName = names[node.subscriptionId].orEmpty(), supported = supported,
-                        onClick = { if (supported) { chosen = node.id; pending = ConnectMode.MANUAL } },
-                        onLongClick = onAll, inGroup = true)
+                rows.forEach { (place, name, nodes) ->
+                    val open = expanded == place.code
+                    item(key = place.code) {
+                        val eligible = remember(nodes) { nodes.filter(ServerClassifier::isAutoCandidate) }
+                        val best = eligible.firstOrNull { it.latencyMs > 0 }?.latencyMs
+                        val toggle = { expanded = if (open) null else place.code }
+                        Row(Modifier.fillMaxWidth().clickable {
+                            if (place == Countries.UNKNOWN || eligible.isEmpty()) toggle() else onCountry(place.code, group)
+                        }.padding(start = 12.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(place.flag, style = MaterialTheme.typography.headlineSmall)
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(name, style = MaterialTheme.typography.titleMedium)
+                                Text(serversCount(nodes.size), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (country == place.code) Text("✓  ", color = MaterialTheme.colorScheme.primary)
+                            if (best != null) Column(horizontalAlignment = Alignment.End) {
+                                SignalBars(best)
+                                Text(stringResource(R.string.servers_from_ms, best), style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(onClick = toggle) {
+                                Icon(Icons.Rounded.ExpandMore, stringResource(if (open) R.string.servers_collapse else R.string.servers_expand),
+                                    Modifier.rotate(if (open) 180f else 0f))
+                            }
+                        }
+                    }
+                    if (open) items(nodes, key = { it.id }) { node ->
+                        val supported = remember(node) { ConfigBuilder.canDial(node) }
+                        ServerRow(server = node, selected = node.id == (candidate ?: state.selectedServer?.id),
+                            subscriptionName = names[node.subscriptionId].orEmpty(), supported = supported,
+                            onClick = { if (supported) chosen = node.id },
+                            onLongClick = onAll, inGroup = true)
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -216,7 +216,7 @@ private fun FullApp(
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 if (showBottomBar) {
-                    if (!classic && (current == Routes.HOME || current == Routes.SETTINGS)) {
+                    if (!classic) {
                         androidx.compose.material3.NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
                             listOf(TABS.first(), TABS.last()).forEach { tab ->
                                 val active = tab.route == current
