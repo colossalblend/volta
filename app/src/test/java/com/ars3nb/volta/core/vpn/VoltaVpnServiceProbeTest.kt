@@ -20,6 +20,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoltaVpnServiceProbeTest {
+    @Test fun offlineKeepsRetryingUntilTheSameRequestStarts() = runBlocking {
+        val waits = mutableListOf<Long>()
+        var calls = 0
+        retryOfflineStart(wait = { waits.add(it) }) { ++calls == 8 }
+        assertEquals(8, calls)
+        assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 15000L, 15000L, 15000L), waits)
+    }
+
+    @Test fun cancelDuringOfflineWaitStopsBeforeAnotherPick() {
+        var calls = 0
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                retryOfflineStart(wait = { throw CancellationException() }) { calls++; false }
+            }
+        }
+        assertEquals(1, calls)
+    }
     @Test fun missingNetworkCallbackCannotLeaveTheFirstConnectionPendingForever() {
         assertFalse(initialExitExpired(14_999, true, true, false))
         assertTrue(initialExitExpired(15_000, true, true, false))

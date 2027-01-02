@@ -49,6 +49,7 @@
     <string name="home_backup_open_failed">Couldn\'t open the file</string>
     <string name="home_backup_restore_failed">Couldn\'t restore from the file</string>
     <string name="home_phase_preparing">Getting ready to connect…</string>
+    <string name="home_phase_waiting_network">Waiting for network. Retrying automatically…</string>
     <string name="home_phase_rechecking">Checking access…</string>
     <string name="home_phase_probing">Checking the network: Home or LTE…</string>
     <string name="home_phase_measuring">Looking for the fastest server…</string>

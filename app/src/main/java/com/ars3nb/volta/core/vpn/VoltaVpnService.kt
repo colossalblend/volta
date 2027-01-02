@@ -110,6 +110,8 @@ class VoltaVpnService : VpnService() {
         val state: StateFlow<VpnConnectionState> = _state.asStateFlow()
         private val _checkingExit = MutableStateFlow(false)
         val checkingExit = _checkingExit.asStateFlow()
+        private val _waitingForNetwork = MutableStateFlow(false)
+        val waitingForNetwork = _waitingForNetwork.asStateFlow()
 
         private val _serverName = MutableStateFlow("")
         val serverName: StateFlow<String> = _serverName.asStateFlow()
@@ -339,6 +341,7 @@ class VoltaVpnService : VpnService() {
     private var callbackRegistered = false
     @Volatile
     private var networkRevision = 0
+    private val pathAvailable = MutableStateFlow(0)
     @Volatile
     private var usablePath: Network? = null
 
@@ -400,6 +403,8 @@ class VoltaVpnService : VpnService() {
         if (destroyed || network == usablePath) return
         usablePath = network
         networkRevision++
+        if (network != null) pathAvailable.value = networkRevision
+        if (runningPlan != null || pausedStart != null) _waitingForNetwork.value = network == null
         cancelChecks()
         runningPlan?.takeIf { it === wanted }?.let { publishExit(it, verified = false) }
         runCatching { setUnderlyingNetworks(network?.let { arrayOf(it) }) }
@@ -576,6 +581,7 @@ class VoltaVpnService : VpnService() {
     @Synchronized
     private fun acceptRequest(plan: ConnectionPlan?): Int {
         ++requestSeq
+        _waitingForNetwork.value = false
         initialExitJob?.cancel()
         _checkingExit.value = false
         wanted = plan
@@ -656,7 +662,27 @@ class VoltaVpnService : VpnService() {
             }
             // The provider ends in connect(), which arrives here as ACTION_CONNECT.
             try {
-                provider(modeName)
+                var observed = pathAvailable.value
+                retryOfflineStart(wait = { pause ->
+                    synchronized(this@VoltaVpnService) {
+                        if (seq != requestSeq) throw CancellationException()
+                        _waitingForNetwork.value = true
+                    }
+                    withTimeoutOrNull(pause) { pathAvailable.first { it != observed } }
+                }) {
+                    synchronized(this@VoltaVpnService) {
+                        if (seq != requestSeq) throw CancellationException()
+                        _waitingForNetwork.value = false
+                    }
+                    observed = pathAvailable.value
+                    try {
+                        provider(modeName)
+                        true
+                    } catch (e: UiTextException) {
+                        if ((e.text as? UiText.Res)?.id != R.string.servers_balancer_offline) throw e
+                        false
+                    }
+                }
             } catch (e: CancellationException) {
                 // The service itself is going away.
                 if (!isActive) throw e
@@ -702,6 +728,7 @@ class VoltaVpnService : VpnService() {
         } else {
             initialExitJob?.cancel()
             _checkingExit.value = false
+            _waitingForNetwork.value = false
             if (_connectedSince.value == 0L) _connectedSince.value = System.currentTimeMillis()
             _state.value = state
         }
@@ -874,15 +901,26 @@ class VoltaVpnService : VpnService() {
 
     private fun watchInitialExit(attempt: Attempt, paused: Boolean = false) {
         fun pending() = attempt.selected() && if (paused) pausedStart === attempt else runningPlan === attempt.plan
-        val started = SystemClock.elapsedRealtime()
+        var started = SystemClock.elapsedRealtime()
         initialExitJob = scope.launch {
             while (pending() && (paused || lastGoodPlan == null)) {
                 delay(1_000)
                 if (!pending()) return@launch
                 if (!hasUnderlyingNetwork()) refreshDefaultPath()
+                if (!hasUnderlyingNetwork()) {
+                    started = SystemClock.elapsedRealtime()
+                    synchronized(this@VoltaVpnService) {
+                        if (pending() && !hasUnderlyingNetwork()) _waitingForNetwork.value = true
+                    }
+                    continue
+                }
                 if (SystemClock.elapsedRealtime() - started < INITIAL_EXIT_LIMIT_MS) continue
                 enqueue {
                     synchronized(this@VoltaVpnService) {
+                        if (!hasUnderlyingNetwork()) {
+                            if (pending()) watchInitialExit(attempt, paused)
+                            return@enqueue
+                        }
                         if (!initialExitExpired(SystemClock.elapsedRealtime() - started,
                                 pending(), _state.value == VpnConnectionState.CONNECTING,
                                 !paused && lastGoodPlan != null)) return@enqueue
@@ -1331,6 +1369,7 @@ class VoltaVpnService : VpnService() {
     }
 
     private fun cleanup() {
+        _waitingForNetwork.value = false
         initialExitJob?.cancel()
         initialExitJob = null
         _checkingExit.value = false
@@ -1472,6 +1511,16 @@ class VoltaVpnService : VpnService() {
 }
 
 private const val INITIAL_EXIT_LIMIT_MS = 15_000L
+
+internal suspend fun retryOfflineStart(wait: suspend (Long) -> Unit, start: suspend () -> Boolean) {
+    var pause = 1_000L
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        if (start()) return
+        wait(pause)
+        pause = (pause * 2).coerceAtMost(15_000L)
+    }
+}
 
 internal fun initialExitExpired(elapsed: Long, current: Boolean, connecting: Boolean, verified: Boolean) =
     elapsed >= INITIAL_EXIT_LIMIT_MS && current && connecting && !verified

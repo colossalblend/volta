@@ -194,6 +194,7 @@ class VoltaRepository(private val context: Context) {
     /** The node the tunnel is actually running on (changes only once a switch is done). */
     val liveServerId: StateFlow<Long> = VoltaVpnService.serverId
     val checkingExit = VoltaVpnService.checkingExit
+    val waitingForNetwork = VoltaVpnService.waitingForNetwork
     val vpnError = VoltaVpnService.error
     val traffic = VoltaVpnService.traffic
     val connectedSince = VoltaVpnService.connectedSince
@@ -294,7 +295,14 @@ class VoltaRepository(private val context: Context) {
         VoltaVpnService.autoStartProvider = { modeName ->
             modeName?.let { name -> runCatching { ConnectMode.valueOf(name) }.getOrNull() }
                 ?.let { setConnectMode(it) }
-            connectWithMode()
+            val path = generation
+            try {
+                connectWithMode()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (!stopping && (generation != path || !online())) fail(R.string.servers_balancer_offline)
+                throw cancelled
+            }
         }
         // A node that passed the post-connect check is remembered for its group.
         VoltaVpnService.healthyListener = { id ->
@@ -1614,7 +1622,7 @@ class VoltaRepository(private val context: Context) {
                 async(Dispatchers.IO, start = CoroutineStart.LAZY) {
                     // The default path can briefly disappear while Android removes the old VPN.
                     withTimeoutOrNull(1_500L) {
-                        while (vpnState.value == VpnConnectionState.DISCONNECTING || !online()) delay(100)
+                        while (vpnState.value == VpnConnectionState.DISCONNECTING) delay(100)
                     }
                     connectMutex.withLock {
                         currentCoroutineContext().ensureActive()
@@ -1700,6 +1708,10 @@ class VoltaRepository(private val context: Context) {
         }
         val result = measure(attempt, scope, quick = true, instant = !fresh, starting = true,
             reuseNetworkMs = if (fresh) 0 else CONNECT_MEMO_TTL_MS, onPhase = onPhase)
+        if (result.decision.selected == null && result.network?.hasAnyNetwork == false &&
+            (result.decision.retryLater || result.decision.ranked.isNotEmpty())) {
+            fail(R.string.servers_balancer_offline)
+        }
         val next = result.decision.selected ?: throw UiTextException(result.decision.reason, context)
         applyPick(attempt, result, connect = true)
         if (result.decision.quick) scheduleRefine(attempt.stamp, next.id)

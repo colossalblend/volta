@@ -25,7 +25,7 @@ import com.ars3nb.volta.core.ping.SweepBoard
 import com.ars3nb.volta.data.backup.BackupManager
 import com.ars3nb.volta.core.stats.TrafficSummary
 import com.ars3nb.volta.core.stats.TrafficTally
-import com.ars3nb.volta.core.vpn.InternetCheck
+import com.ars3nb.volta.core.vpn.VoltaVpnService
 import com.ars3nb.volta.data.model.BalancerScope
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.IpInfo
@@ -238,8 +238,9 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
      * What the big button is doing before the service takes over. Also lights up when
      * a tile or Always-on started the pick, not only the button.
      */
-    val connectPhase = combine(_connectPhase, repo.autoPicking, repo.pickPhase, repo.checkingExit) { own, picking, phase, checking ->
+    val connectPhase = combine(_connectPhase, repo.autoPicking, repo.pickPhase, repo.checkingExit, repo.waitingForNetwork) { own, picking, phase, checking, waiting ->
         when {
+            waiting -> ConnectPhase.WAITING_NETWORK
             checking -> ConnectPhase.RECHECKING
             picking && phase != null -> ConnectPhase.of(phase)
             own != ConnectPhase.IDLE -> own
@@ -468,7 +469,6 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
             if (screenshots) return@launch
             launch { runCatching { updater.checkOnLaunch() } }
             launch { followExitAddress() }
-            launch { stopConnectWithoutInternet() }
             // A failed switch went back, the guard moved on: said in a line.
             launch { repo.notices.collect { _message.value = it } }
             if (repo.pingOnStart.first()) runStartupProbes()
@@ -606,46 +606,12 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun prepareConnect() {
-        val internet = withContext(Dispatchers.IO) { InternetCheck.status(context) }
-        if (internet.blocksConnect && internet != InternetCheck.Status.NO_NETWORK) {
-            _message.value = noInternetMessage(internet)
-            return
-        }
         if (VpnService.prepare(getApplication()) != null) {
             _needsVpnPermission.value = true
             return
         }
         pick()
     }
-
-    /**
-     * The internet going away while the disc is still connecting (airplane mode switched
-     * on, Wi-Fi lost with no mobile data) stops the attempt with the reason. Watched only
-     * while connecting, so an idle app registers nothing.
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun stopConnectWithoutInternet() {
-        _connectPhase.map { it != ConnectPhase.IDLE }
-            .distinctUntilChanged()
-            .flatMapLatest { connecting ->
-                if (connecting) InternetCheck.watch(getApplication()) else flowOf(InternetCheck.Status.OK)
-            }
-            .collectLatest { internet ->
-                if (internet == InternetCheck.Status.NO_NETWORK) delay(1_500)
-                if (internet.blocksConnect && _connectPhase.value != ConnectPhase.IDLE) {
-                    cancelPending()
-                    _message.value = noInternetMessage(internet)
-                }
-            }
-    }
-
-    private fun noInternetMessage(internet: InternetCheck.Status): UiText = UiText.of(
-        when (internet) {
-            InternetCheck.Status.AIRPLANE -> R.string.network_connect_airplane
-            InternetCheck.Status.CAPTIVE -> R.string.network_captive_text
-            else -> R.string.network_connect_none
-        }
-    )
 
     /** A launcher shortcut: switch to [mode] and bring the tunnel up there. */
     fun connectIn(mode: ConnectMode) {
@@ -665,6 +631,11 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun pick() {
         _routingDirty.value = false
+        if (!repo.isConnected()) {
+            _message.value = null
+            if (!VoltaVpnService.autoConnect(context)) _message.value = UiText.of(R.string.home_vpn_auto_start_failed)
+            return
+        }
         val decision = repo.connectWithMode() ?: return
         currentCoroutineContext().ensureActive()
         if (decision.probes.isNotEmpty()) {
@@ -1497,6 +1468,7 @@ data class PickSummary(
 enum class ConnectPhase(@StringRes val caption: Int) {
     IDLE(0),
     PREPARING(R.string.home_phase_preparing),
+    WAITING_NETWORK(R.string.home_phase_waiting_network),
     RECHECKING(R.string.home_phase_rechecking),
     PROBING(R.string.home_phase_probing),
     MEASURING(R.string.home_phase_measuring),
