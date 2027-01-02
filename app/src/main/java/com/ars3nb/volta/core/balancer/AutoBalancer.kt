@@ -549,7 +549,7 @@ class AutoBalancer(
         val ms = ranked.firstOrNull { it.server.id == selected?.id }?.takeIf { it.ok }?.latencyMs
         val speed: UiText = ms?.let { UiText.Raw(" · ") + text(R.string.servers_ms, it) } ?: UiText.Raw("")
         val group = when (groupOf(scope, regime)) {
-            BalancerScope.NORMAL -> "Home"
+            BalancerScope.NORMAL -> "Standard"
             BalancerScope.BYPASS -> "LTE"
             else -> null
         }

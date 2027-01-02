@@ -50,7 +50,7 @@
     <string name="home_phase_preparing">در حال آماده‌سازی اتصال…</string>
     <string name="home_phase_waiting_network">در انتظار شبکه. تلاش مجدد به‌صورت خودکار…</string>
     <string name="home_phase_rechecking">در حال بررسی دسترسی…</string>
-    <string name="home_phase_probing">در حال بررسی شبکه: Home یا LTE…</string>
+    <string name="home_phase_probing">در حال بررسی شبکه: Standard یا LTE…</string>
     <string name="home_phase_measuring">در حال یافتن سریع‌ترین سرور…</string>
     <string name="home_phase_refining">در حال مقایسهٔ بهترین سرورها…</string>
     <string name="home_err_paste_link">پیوند اشتراک را بچسبانید</string>
@@ -76,7 +76,7 @@
     <string name="home_err_subscription_download">بارگیری اشتراک ممکن نشد. اینترنت را بررسی کنید.</string>
     <string name="home_err_subscription_http">سرویس اشتراک را نفرستاد (خطای %1$s). پیوند یا مهلت اشتراک را بررسی کنید.</string>
     <string name="home_err_subscription_empty">اشتراک خالی است</string>
-    <string name="home_lte_missing">اشتراک‌ها سرور LTE ندارند: Volta مثل Home خودکار کار می‌کند و سایت‌ها را بررسی نمی‌کند</string>
+    <string name="home_lte_missing">اشتراک‌ها سرور LTE ندارند: Volta مثل Standard خودکار کار می‌کند و سایت‌ها را بررسی نمی‌کند</string>
     <string name="home_tap_disc">برای روشن کردن VPN روی دیسک بزنید</string>
     <string name="home_add_subscription_first">ابتدا یک اشتراک اضافه کنید</string>
     <string name="home_regime_no_network">بدون شبکه</string>
@@ -85,7 +85,7 @@
     <string name="home_server_fastest">سریع‌ترین</string>
     <string name="home_server_open_list">برای انتخاب، فهرست را باز کنید</string>
     <string name="home_server_on_connect">هنگام اتصال پیدا می‌کنم</string>
-    <string name="home_first_subscription">پیوندی را که از سرویس VPN گرفته‌اید بچسبانید. سرورها در گروه‌های Home و LTE مرتب می‌شوند و بقیهٔ تنظیمات خودشان می‌آیند.</string>
+    <string name="home_first_subscription">پیوندی را که از سرویس VPN گرفته‌اید بچسبانید. سرورها در گروه‌های Standard و LTE مرتب می‌شوند و بقیهٔ تنظیمات خودشان می‌آیند.</string>
     <string name="home_add_subscription">افزودن اشتراک</string>
     <string name="home_routing">مسیریابی: %1$s</string>
     <string name="home_routing_builtin">داخلی</string>
@@ -119,8 +119,8 @@
     <string name="home_caption_tap_cancels">یک ضربهٔ دیگر لغو می‌کند</string>
     <string name="home_mode_manual_short">دستی</string>
     <string name="home_group_empty">خالی</string>
-    <string name="home_mode_auto_home_lte">Home+LTE خودکار</string>
-    <string name="home_mode_auto_home">Home خودکار</string>
+    <string name="home_mode_auto_home_lte">Standard+LTE خودکار</string>
+    <string name="home_mode_auto_home">Standard خودکار</string>
     <string name="home_mode_auto_lte">LTE خودکار</string>
     <string name="home_mode_own_server">سرور خودتان</string>
     <string name="home_group_no_servers">سروری نیست</string>
@@ -177,7 +177,7 @@
     <string name="home_tile_connect_failed">اتصال برقرار نشد</string>
     <string name="home_tile_picking">در حال انتخاب سرور…</string>
     <string name="home_tile_on">روشن</string>
-    <string name="home_tile_off_as_home">خاموش · مانند Home</string>
+    <string name="home_tile_off_as_home">خاموش · مانند Standard</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. برای خاموش کردن بزنید</string>
     <string name="home_tile_off_description">Volta %1$s خاموش است. برای روشن کردن بزنید</string>
     <string name="home_tile_added">کاشی «%1$s» به تنظیمات سریع افزوده شد</string>
@@ -220,4 +220,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">انتخاب از</string>
+    <string name="auto_all">هر دو</string>
+    <string name="proxy_label">پروکسی‌ها</string>
+    <string name="auto_proxy">خودکار · پروکسی</string>
+    <string name="auto_groups_hint">Standard — سرورهای عادی.\nLTE — سرورها برای عبور از فهرست مجاز اینترنت همراه.</string>
+    <string name="proxy_hint">در هر خط یک پروکسی با پروتکل و پورت وارد کنید. ترافیک از VPN اندروید عبور می‌کند.</string>
 </resources>

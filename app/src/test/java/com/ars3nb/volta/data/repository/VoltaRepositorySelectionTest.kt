@@ -24,6 +24,17 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = Application::class)
 class VoltaRepositorySelectionTest {
+    @Test fun proxyAutoNeverFallsBackToRegularServers(): Unit = runBlocking {
+        assertEquals(2, repo.importProxies("http://one.example:8080\nsocks5://two.example:1080"))
+        assertEquals(ConnectMode.AUTO_PROXY, repo.connectMode.first())
+        dao.insert(home)
+        val first = requireNotNull(dao.getSelected())
+        repo.deleteServer(first.id)
+        val second = requireNotNull(dao.getSelected())
+        assertEquals(true, second.isProxy && second.id != first.id)
+        repo.deleteServer(second.id)
+        assertNull(dao.getSelected())
+    }
     @Test fun gamingAndAiCanBeCombinedWithoutEscapingAiOnFailure(): Unit = runBlocking {
         val first = dao.insert(home.copy(remark = "Germany (AI)", isSelected = true))
         dao.insert(home.copy(remark = "Germany", address = "192.0.2.4", ewmaMs = 1))

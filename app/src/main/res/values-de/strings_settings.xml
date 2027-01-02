@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Abos beim Start aktualisieren</string>
     <string name="settings_refresh_on_launch_text">Server und Regeln werden beim Öffnen der App aktualisiert.</string>
     <string name="settings_ping_on_start_title">Netz beim Start prüfen</string>
-    <string name="settings_ping_on_start_text">Sofort sichtbar, welches Netz gerade aktiv ist: Home oder LTE.</string>
+    <string name="settings_ping_on_start_text">Sofort sichtbar, welches Netz gerade aktiv ist: Standard oder LTE.</string>
     <string name="settings_ping_type_title">Wie Server geprüft werden</string>
     <string name="settings_ping_real">Über den Server</string>
     <string name="settings_ping_real_hint">Prüft die echte Geschwindigkeit über den Server. Empfohlen.</string>
@@ -230,7 +230,7 @@
     <string name="settings_subs_title">Abos</string>
     <string name="settings_subs_refresh_all">Alle Abos aktualisieren</string>
     <string name="settings_subs_empty_title">Noch keine Abos</string>
-    <string name="settings_subs_empty_text">Fügen Sie ein oder mehrere hinzu: Volta führt ihre Server in einer gemeinsamen Liste zusammen und sortiert sie selbst in die Gruppen Home und LTE.</string>
+    <string name="settings_subs_empty_text">Fügen Sie ein oder mehrere hinzu: Volta führt ihre Server in einer gemeinsamen Liste zusammen und sortiert sie selbst in die Gruppen Standard und LTE.</string>
     <string name="settings_subs_lead">Tippen Sie auf ein Abo, um es umzubenennen oder zu löschen.</string>
     <string name="settings_subs_delete_question">Abo löschen?</string>
     <string name="settings_subs_delete_text">Seine Server und Regeln werden mit entfernt. Die anderen Abos bleiben, wie sie sind.</string>

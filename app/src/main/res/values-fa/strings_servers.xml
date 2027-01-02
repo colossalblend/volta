@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">پیوند پنهان است</string>
     <string name="servers_sub_never_updated">هنوز به‌روز نشده</string>
     <string name="servers_sub_updated">به‌روز شد: %1$s</string>
-    <string name="servers_network_home">شبکه Home</string>
+    <string name="servers_network_home">شبکه Standard</string>
     <string name="servers_network_lte">شبکه LTE</string>
     <string name="servers_network_offline">اینترنت نیست</string>
     <string name="servers_network_unchecked">شبکه بررسی نشده</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">چک</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">خودکار Home+LTE</string>
-    <string name="servers_mode_auto_home">خودکار Home</string>
+    <string name="servers_mode_auto_home_lte">خودکار Standard+LTE</string>
+    <string name="servers_mode_auto_home">خودکار Standard</string>
     <string name="servers_mode_auto_lte">خودکار LTE</string>
     <string name="servers_mode_manual">سرور خودم</string>
 

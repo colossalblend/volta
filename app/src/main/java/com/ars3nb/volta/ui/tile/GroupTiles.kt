@@ -212,22 +212,25 @@ abstract class GroupTileService(private val mode: ConnectMode) : TileService() {
             when (mode) {
                 ConnectMode.AUTO_HOME_LTE -> R.string.home_mode_auto_home_lte
                 ConnectMode.AUTO_HOME -> R.string.home_mode_auto_home
-                ConnectMode.AUTO_LTE -> R.string.home_mode_auto_lte
+        ConnectMode.AUTO_LTE -> R.string.home_mode_auto_lte
+        ConnectMode.AUTO_PROXY -> R.string.auto_proxy
                 ConnectMode.MANUAL -> R.string.home_mode_own_server
             }
         )
 
         fun label(mode: ConnectMode): String = when (mode) {
-            ConnectMode.AUTO_HOME_LTE -> "Home+LTE"
-            ConnectMode.AUTO_HOME -> "Home"
-            ConnectMode.AUTO_LTE -> "LTE"
+            ConnectMode.AUTO_HOME_LTE -> "Standard+LTE"
+            ConnectMode.AUTO_HOME -> "Standard"
+        ConnectMode.AUTO_LTE -> "LTE"
+        ConnectMode.AUTO_PROXY -> "Proxy"
             ConnectMode.MANUAL -> "Volta"
         }
 
         fun icon(mode: ConnectMode): Int = when (mode) {
             ConnectMode.AUTO_HOME_LTE -> R.drawable.ic_mode_auto
             ConnectMode.AUTO_HOME -> R.drawable.ic_mode_home
-            ConnectMode.AUTO_LTE -> R.drawable.ic_mode_lte
+        ConnectMode.AUTO_LTE -> R.drawable.ic_mode_lte
+        ConnectMode.AUTO_PROXY -> R.drawable.ic_mode_manual
             ConnectMode.MANUAL -> R.drawable.ic_mode_manual
         }
     }

@@ -36,7 +36,7 @@
     <string name="settings_refresh_on_launch_title">Update subscriptions on launch</string>
     <string name="settings_refresh_on_launch_text">Servers and rules are updated when you open the app.</string>
     <string name="settings_ping_on_start_title">Check network on launch</string>
-    <string name="settings_ping_on_start_text">See right away which network you\'re on: Home or LTE.</string>
+    <string name="settings_ping_on_start_text">See right away which network you\'re on: Standard or LTE.</string>
     <string name="settings_ping_type_title">How to check servers</string>
     <string name="settings_ping_real">Through the server</string>
     <string name="settings_ping_real_hint">Checks the real speed through the server. Recommended.</string>
@@ -232,7 +232,7 @@
     <string name="settings_subs_title">Subscriptions</string>
     <string name="settings_subs_refresh_all">Update all subscriptions</string>
     <string name="settings_subs_empty_title">No subscriptions yet</string>
-    <string name="settings_subs_empty_text">Add one or more: Volta will merge their servers into one list and sort them into the Home and LTE groups itself.</string>
+    <string name="settings_subs_empty_text">Add one or more: Volta will merge their servers into one list and sort them into the Standard and LTE groups itself.</string>
     <string name="settings_subs_lead">Tap a subscription to rename or delete it.</string>
     <string name="settings_subs_delete_question">Delete subscription?</string>
     <string name="settings_subs_delete_text">Its servers and its rules will go too. Other subscriptions stay as they are.</string>

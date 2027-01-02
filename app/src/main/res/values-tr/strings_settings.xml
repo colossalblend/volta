@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Açılışta abonelikleri güncelle</string>
     <string name="settings_refresh_on_launch_text">Uygulamayı açtığınızda sunucular ve kurallar güncellenir.</string>
     <string name="settings_ping_on_start_title">Açılışta ağı denetle</string>
-    <string name="settings_ping_on_start_text">Şu an hangi ağda olduğunuz hemen görünür: Home mu, LTE mi.</string>
+    <string name="settings_ping_on_start_text">Şu an hangi ağda olduğunuz hemen görünür: Standard mu, LTE mi.</string>
     <string name="settings_ping_type_title">Sunucular nasıl denetlensin</string>
     <string name="settings_ping_real">Sunucu üzerinden</string>
     <string name="settings_ping_real_hint">Sunucu üzerinden gerçek hızı denetler. Önerilir.</string>
@@ -230,7 +230,7 @@
     <string name="settings_subs_title">Abonelikler</string>
     <string name="settings_subs_refresh_all">Tüm abonelikleri güncelle</string>
     <string name="settings_subs_empty_title">Henüz abonelik yok</string>
-    <string name="settings_subs_empty_text">Bir ya da birkaç tane ekleyin: Volta sunucularını ortak bir listede birleştirir ve kendisi Home ve LTE gruplarına ayırır.</string>
+    <string name="settings_subs_empty_text">Bir ya da birkaç tane ekleyin: Volta sunucularını ortak bir listede birleştirir ve kendisi Standard ve LTE gruplarına ayırır.</string>
     <string name="settings_subs_lead">Yeniden adlandırmak ya da silmek için bir aboneliğe dokunun.</string>
     <string name="settings_subs_delete_question">Abonelik silinsin mi?</string>
     <string name="settings_subs_delete_text">Sunucuları ve kuralları da gider. Diğer abonelikler olduğu gibi kalır.</string>

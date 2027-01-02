@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">bağlantı gizli</string>
     <string name="servers_sub_never_updated">henüz güncellenmedi</string>
     <string name="servers_sub_updated">güncellendi: %1$s</string>
-    <string name="servers_network_home">Home ağı</string>
+    <string name="servers_network_home">Standard ağı</string>
     <string name="servers_network_lte">LTE ağı</string>
     <string name="servers_network_offline">İnternet yok</string>
     <string name="servers_network_unchecked">Ağ kontrol edilmedi</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">Çekya</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">Otomatik Home+LTE</string>
-    <string name="servers_mode_auto_home">Otomatik Home</string>
+    <string name="servers_mode_auto_home_lte">Otomatik Standard+LTE</string>
+    <string name="servers_mode_auto_home">Otomatik Standard</string>
     <string name="servers_mode_auto_lte">Otomatik LTE</string>
     <string name="servers_mode_manual">Kendi sunucum</string>
 

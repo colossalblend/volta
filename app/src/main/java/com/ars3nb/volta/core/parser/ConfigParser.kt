@@ -555,6 +555,36 @@ object ConfigParser {
 
     // ---------------------------------------------------------------- SOCKS
 
+    // Only the explicit proxy input accepts HTTP(S); ordinary URLs remain subscriptions.
+    fun proxyList(text: String): List<ServerEntity>? {
+        val result = mutableListOf<ServerEntity>()
+        for (line in text.lineSequence()) {
+            val link = line.trim()
+            if (link.isEmpty()) continue
+            val uri = runCatching { java.net.URI(link) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            val socks = scheme == "socks" || scheme == "socks5"
+            if (!socks && scheme != "http" && scheme != "https") return null
+            if (uri.rawQuery != null || uri.rawPath !in listOf("", "/") || uri.port !in 1..65535) return null
+            val address = uri.host?.removeSurrounding("[", "]") ?: return null
+            val auth = uri.rawUserInfo.orEmpty()
+            fun decode(s: String) = java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
+            val credentials = if (socks && auth.isNotEmpty() && ':' !in auth)
+                decodeBase64(auth)?.takeIf { ':' in it } else null
+            val user = credentials?.substringBefore(':') ?: decode(auth.substringBefore(':'))
+            val password = credentials?.substringAfter(':') ?: decode(auth.substringAfter(':', ""))
+            if (uri.rawUserInfo != null && user.isBlank() || (user + password).any { it.isISOControl() }) return null
+            val tls = scheme == "https"
+            val label = if (socks) "SOCKS5" else scheme.uppercase()
+            result += ServerEntity(remark = uri.fragment.orEmpty().ifBlank { "$label · $address:${uri.port}" },
+                protocol = if (socks) ProtocolType.SOCKS else ProtocolType.HTTP,
+                address = address, port = uri.port, network = "tcp", encryption = "none",
+                security = if (tls) "tls" else "none", sni = if (tls) address else "",
+                uuid = password, extraJson = encodeExtras(mapOf("user" to user)), rawLink = link)
+        }
+        return result.distinctBy { it.rawLink }.takeIf { it.isNotEmpty() }
+    }
+
     private fun parseSocks(link: String, subscriptionId: Long?): ServerEntity? {
         return try {
             val parts = splitShareLink(link, link.substringBefore("://")) ?: return null

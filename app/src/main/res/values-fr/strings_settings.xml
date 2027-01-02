@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Mettre à jour les abonnements au lancement</string>
     <string name="settings_refresh_on_launch_text">Les serveurs et les règles sont mis à jour à l\'ouverture de l\'appli.</string>
     <string name="settings_ping_on_start_title">Vérifier le réseau au lancement</string>
-    <string name="settings_ping_on_start_text">On voit tout de suite le réseau actuel : Home ou LTE.</string>
+    <string name="settings_ping_on_start_text">On voit tout de suite le réseau actuel : Standard ou LTE.</string>
     <string name="settings_ping_type_title">Comment vérifier les serveurs</string>
     <string name="settings_ping_real">Via le serveur</string>
     <string name="settings_ping_real_hint">Vérifie la vraie vitesse via le serveur. Recommandé.</string>
@@ -236,7 +236,7 @@
     <string name="settings_subs_title">Abonnements</string>
     <string name="settings_subs_refresh_all">Mettre à jour tous les abonnements</string>
     <string name="settings_subs_empty_title">Pas encore d\'abonnement</string>
-    <string name="settings_subs_empty_text">Ajoutez-en un ou plusieurs : Volta réunit leurs serveurs dans une liste commune et les répartit seule entre les groupes Home et LTE.</string>
+    <string name="settings_subs_empty_text">Ajoutez-en un ou plusieurs : Volta réunit leurs serveurs dans une liste commune et les répartit seule entre les groupes Standard et LTE.</string>
     <string name="settings_subs_lead">Appuyez sur un abonnement pour le renommer ou le supprimer.</string>
     <string name="settings_subs_delete_question">Supprimer l\'abonnement ?</string>
     <string name="settings_subs_delete_text">Ses serveurs et ses règles partiront aussi. Les autres abonnements restent tels quels.</string>

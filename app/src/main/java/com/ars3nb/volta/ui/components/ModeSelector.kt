@@ -64,14 +64,16 @@ fun modeIcon(mode: ConnectMode): ImageVector = when (mode) {
     ConnectMode.AUTO_HOME_LTE -> Icons.Rounded.Autorenew
     ConnectMode.AUTO_HOME -> Icons.Rounded.Wifi
     ConnectMode.AUTO_LTE -> Icons.Rounded.SignalCellularAlt
+    ConnectMode.AUTO_PROXY -> Icons.Rounded.Tune
     ConnectMode.MANUAL -> Icons.Rounded.Tune
 }
 
 /** Short label for the selector; "Auto" is said once in the caption above it. */
 @Composable
 private fun modeShort(mode: ConnectMode): String = when (mode) {
-    ConnectMode.AUTO_HOME_LTE -> "Home+LTE"
-    ConnectMode.AUTO_HOME -> "Home"
+    ConnectMode.AUTO_HOME_LTE -> stringResource(R.string.auto_all)
+    ConnectMode.AUTO_HOME -> "Standard"
+    ConnectMode.AUTO_PROXY -> stringResource(R.string.proxy_label)
     ConnectMode.AUTO_LTE -> "LTE"
     ConnectMode.MANUAL -> stringResource(R.string.home_mode_manual_short)
 }
@@ -215,7 +217,7 @@ private fun HomeOnlySelector(
     val palette = VoltaTheme.palette
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
-    val auto = mode != ConnectMode.MANUAL
+    val auto = mode != ConnectMode.MANUAL && mode != ConnectMode.AUTO_PROXY
     val homeTint by animateColorAsState(if (auto) palette.home else scheme.onSurface, label = "homeTint")
 
     Surface(

@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">الرابط مخفي</string>
     <string name="servers_sub_never_updated">لم تُحدَّث بعد</string>
     <string name="servers_sub_updated">حُدِّث %1$s</string>
-    <string name="servers_network_home">شبكة Home</string>
+    <string name="servers_network_home">شبكة Standard</string>
     <string name="servers_network_lte">شبكة LTE</string>
     <string name="servers_network_offline">لا يوجد إنترنت</string>
     <string name="servers_network_unchecked">لم يتم فحص الشبكة</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">التشيك</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">تلقائي Home+LTE</string>
-    <string name="servers_mode_auto_home">تلقائي Home</string>
+    <string name="servers_mode_auto_home_lte">تلقائي Standard+LTE</string>
+    <string name="servers_mode_auto_home">تلقائي Standard</string>
     <string name="servers_mode_auto_lte">تلقائي LTE</string>
     <string name="servers_mode_manual">خادمي</string>
 

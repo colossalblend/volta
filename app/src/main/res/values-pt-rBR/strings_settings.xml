@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Atualizar assinaturas ao abrir</string>
     <string name="settings_refresh_on_launch_text">Os servidores e as regras são atualizados ao abrir o app.</string>
     <string name="settings_ping_on_start_title">Verificar a rede ao abrir</string>
-    <string name="settings_ping_on_start_text">Dá para ver na hora qual é a rede: Home ou LTE.</string>
+    <string name="settings_ping_on_start_text">Dá para ver na hora qual é a rede: Standard ou LTE.</string>
     <string name="settings_ping_type_title">Como verificar os servidores</string>
     <string name="settings_ping_real">Pelo servidor</string>
     <string name="settings_ping_real_hint">Verifica a velocidade real pelo servidor. Recomendado.</string>
@@ -236,7 +236,7 @@
     <string name="settings_subs_title">Assinaturas</string>
     <string name="settings_subs_refresh_all">Atualizar todas as assinaturas</string>
     <string name="settings_subs_empty_title">Nenhuma assinatura ainda</string>
-    <string name="settings_subs_empty_text">Adicione uma ou mais: o Volta junta os servidores delas em uma lista só e os separa sozinho nos grupos Home e LTE.</string>
+    <string name="settings_subs_empty_text">Adicione uma ou mais: o Volta junta os servidores delas em uma lista só e os separa sozinho nos grupos Standard e LTE.</string>
     <string name="settings_subs_lead">Toque em uma assinatura para renomear ou excluir.</string>
     <string name="settings_subs_delete_question">Excluir a assinatura?</string>
     <string name="settings_subs_delete_text">Os servidores e as regras dela vão junto. As outras assinaturas ficam como estão.</string>

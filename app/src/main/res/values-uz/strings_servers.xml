@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">havola yashirilgan</string>
     <string name="servers_sub_never_updated">hali yangilanmagan</string>
     <string name="servers_sub_updated">yangilandi: %1$s</string>
-    <string name="servers_network_home">Home tarmogʻi</string>
+    <string name="servers_network_home">Standard tarmogʻi</string>
     <string name="servers_network_lte">LTE tarmogʻi</string>
     <string name="servers_network_offline">Internet yoʻq</string>
     <string name="servers_network_unchecked">Tarmoq tekshirilmagan</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">Chexiya</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">Avto Home+LTE</string>
-    <string name="servers_mode_auto_home">Avto Home</string>
+    <string name="servers_mode_auto_home_lte">Avto Standard+LTE</string>
+    <string name="servers_mode_auto_home">Avto Standard</string>
     <string name="servers_mode_auto_lte">Avto LTE</string>
     <string name="servers_mode_manual">Oʻz serverim</string>
 

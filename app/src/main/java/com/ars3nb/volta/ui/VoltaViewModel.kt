@@ -1098,12 +1098,19 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
         importContent(link, onComplete)
     }
 
-    private fun importContent(link: String, onComplete: (Boolean) -> Unit) {
+    fun importProxies(input: String, onComplete: (Boolean) -> Unit) = importContent(input, onComplete, proxies = true)
+
+    private fun importContent(link: String, onComplete: (Boolean) -> Unit, proxies: Boolean = false) {
         viewModelScope.launch {
             _busy.value = true
             try {
                 val value = link.trim().let { OpenFluxLink.unwrap(it) ?: it }
                 when {
+                    proxies -> {
+                        val n = repo.importProxies(link)
+                        if (n == 0) throw UiTextException(UiText.of(R.string.home_link_unsupported), context)
+                        _message.value = UiText.of(R.string.home_servers_imported, n)
+                    }
                     value.startsWith("http://", true) || value.startsWith("https://", true) -> {
                         val id = repo.addSubscription("", value)
                         val count = repo.servers.first().count { it.subscriptionId == id }

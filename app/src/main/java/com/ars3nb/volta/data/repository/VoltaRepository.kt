@@ -253,6 +253,7 @@ class VoltaRepository(private val context: Context) {
     private data class Policy(val mode: ConnectMode, val limit: Long?, val simple: Boolean, val country: String, val aiOnly: Boolean) {
         fun allows(server: ServerEntity, scope: BalancerScope? = mode.scope): Boolean =
             ServerClassifier.isAutoCandidate(server) && (limit == null || server.subscriptionId == limit) &&
+                (mode == ConnectMode.MANUAL || server.isProxy == (mode == ConnectMode.AUTO_PROXY)) &&
                 (country.isEmpty() || Countries.of(server.remark).code == country) &&
                 (!aiOnly || ServerNames.display(server).ai) &&
                 when (scope) {
@@ -729,10 +730,27 @@ class VoltaRepository(private val context: Context) {
         ok
     }
 
+    private suspend fun prepareProxyImport(onlyProxies: Boolean) {
+        if (onlyProxies && serverDao.getAll().isEmpty() && !prefs.simpleMode.first() && !isConnected()) {
+            prefs.setAutoOptions(ConnectMode.AUTO_PROXY, 0L, prefs.gaming.first(), false)
+        }
+    }
+
+    suspend fun importProxies(input: String): Int = withContext(Dispatchers.IO) {
+        val servers = ConfigParser.proxyList(input) ?: return@withContext 0
+        changeSelection {
+            prepareProxyImport(true)
+            serverDao.insertAll(servers)
+            if (serverDao.getSelected() == null) replacementFor(null, policy())?.let { serverDao.selectServer(it.id) }
+        }
+        servers.size
+    }
+
     suspend fun importShareLink(link: String): ServerEntity? = withContext(Dispatchers.IO) {
         val parsed = ConfigParser.parseShareLink(link.trim()) ?: return@withContext null
         val server = ServerClassifier.classify(parsed)
         val id = changeSelection {
+            prepareProxyImport(server.isProxy)
             val added = serverDao.insert(server)
             if (serverDao.getSelected() == null && policy().allows(server)) serverDao.selectServer(added)
             added
@@ -743,6 +761,7 @@ class VoltaRepository(private val context: Context) {
     suspend fun importJson(json: String): Int = withContext(Dispatchers.IO) {
         val parsed = ConfigParser.parseSubscriptionBody(json)
         changeSelection {
+            prepareProxyImport(parsed.servers.isNotEmpty() && parsed.servers.all { it.isProxy })
             serverDao.insertAll(parsed.servers.map(ServerClassifier::classify))
             if (serverDao.getSelected() == null) {
                 replacementFor(null, policy())?.let { serverDao.selectServer(it.id) }

@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">сілтеме жасырылған</string>
     <string name="servers_sub_never_updated">әлі жаңартылмаған</string>
     <string name="servers_sub_updated">жаңартылды: %1$s</string>
-    <string name="servers_network_home">Home желісі</string>
+    <string name="servers_network_home">Standard желісі</string>
     <string name="servers_network_lte">LTE желісі</string>
     <string name="servers_network_offline">Интернет жоқ</string>
     <string name="servers_network_unchecked">Желі тексерілмеген</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">Чехия</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">Авто Home+LTE</string>
-    <string name="servers_mode_auto_home">Авто Home</string>
+    <string name="servers_mode_auto_home_lte">Авто Standard+LTE</string>
+    <string name="servers_mode_auto_home">Авто Standard</string>
     <string name="servers_mode_auto_lte">Авто LTE</string>
     <string name="servers_mode_manual">Өз серверім</string>
 

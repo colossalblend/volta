@@ -58,7 +58,7 @@
     <string name="home_phase_preparing">جارٍ التحضير للاتصال…</string>
     <string name="home_phase_waiting_network">في انتظار الشبكة. ستتم إعادة المحاولة تلقائيًا…</string>
     <string name="home_phase_rechecking">جارٍ التحقق من الوصول…</string>
-    <string name="home_phase_probing">جارٍ فحص الشبكة: Home أم LTE…</string>
+    <string name="home_phase_probing">جارٍ فحص الشبكة: Standard أم LTE…</string>
     <string name="home_phase_measuring">جارٍ البحث عن أسرع خادم…</string>
     <string name="home_phase_refining">جارٍ مقارنة أفضل الخوادم…</string>
     <string name="home_err_paste_link">الصق رابط الاشتراك</string>
@@ -84,7 +84,7 @@
     <string name="home_err_subscription_download">تعذّر تنزيل الاشتراك. تحقّق من الإنترنت.</string>
     <string name="home_err_subscription_http">لم تُرسل الخدمة الاشتراك (الخطأ %1$s). تحقّق من الرابط أو من مدة الاشتراك.</string>
     <string name="home_err_subscription_empty">الاشتراك فارغ</string>
-    <string name="home_lte_missing">لا توجد خوادم LTE في الاشتراكات: يعمل Volta كـ Home تلقائي ولا يفحص المواقع</string>
+    <string name="home_lte_missing">لا توجد خوادم LTE في الاشتراكات: يعمل Volta كـ Standard تلقائي ولا يفحص المواقع</string>
     <string name="home_tap_disc">انقر على القرص لتشغيل VPN</string>
     <string name="home_add_subscription_first">أضف اشتراكًا أولًا</string>
     <string name="home_regime_no_network">لا شبكة</string>
@@ -93,7 +93,7 @@
     <string name="home_server_fastest">الأسرع</string>
     <string name="home_server_open_list">افتح القائمة لتختار</string>
     <string name="home_server_on_connect">سأجده عند الاتصال</string>
-    <string name="home_first_subscription">الصق الرابط الذي حصلت عليه من خدمة VPN. ستُوزَّع الخوادم على مجموعتَي Home وLTE، وستأتي بقية الإعدادات تلقائيًا.</string>
+    <string name="home_first_subscription">الصق الرابط الذي حصلت عليه من خدمة VPN. ستُوزَّع الخوادم على مجموعتَي Standard وLTE، وستأتي بقية الإعدادات تلقائيًا.</string>
     <string name="home_add_subscription">إضافة اشتراك</string>
     <string name="home_routing">التوجيه: %1$s</string>
     <string name="home_routing_builtin">المدمج</string>
@@ -127,8 +127,8 @@
     <string name="home_caption_tap_cancels">نقرة أخرى تُلغي</string>
     <string name="home_mode_manual_short">يدوي</string>
     <string name="home_group_empty">فارغة</string>
-    <string name="home_mode_auto_home_lte">Home+LTE تلقائي</string>
-    <string name="home_mode_auto_home">Home تلقائي</string>
+    <string name="home_mode_auto_home_lte">Standard+LTE تلقائي</string>
+    <string name="home_mode_auto_home">Standard تلقائي</string>
     <string name="home_mode_auto_lte">LTE تلقائي</string>
     <string name="home_mode_own_server">خادمك</string>
     <string name="home_group_no_servers">لا خوادم</string>
@@ -189,7 +189,7 @@
     <string name="home_tile_connect_failed">تعذّر الاتصال</string>
     <string name="home_tile_picking">جارٍ اختيار خادم…</string>
     <string name="home_tile_on">مُشغَّل</string>
-    <string name="home_tile_off_as_home">متوقف · مثل Home</string>
+    <string name="home_tile_off_as_home">متوقف · مثل Standard</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. انقر للإيقاف</string>
     <string name="home_tile_off_description">Volta %1$s متوقف. انقر للتشغيل</string>
     <string name="home_tile_added">أُضيفت لوحة «%1$s» إلى الإعدادات السريعة</string>
@@ -232,4 +232,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">الاختيار من</string>
+    <string name="auto_all">كلاهما</string>
+    <string name="proxy_label">الوكيل</string>
+    <string name="auto_proxy">تلقائي · الوكيل</string>
+    <string name="auto_groups_hint">Standard — خوادم عادية.\nLTE — خوادم لتجاوز قوائم السماح على شبكة الجوال.</string>
+    <string name="proxy_hint">وكيل واحد في كل سطر مع البروتوكول والمنفذ. تمر البيانات عبر VPN في Android.</string>
 </resources>

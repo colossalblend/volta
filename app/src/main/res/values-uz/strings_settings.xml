@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Ishga tushganda obunalarni yangilash</string>
     <string name="settings_refresh_on_launch_text">Ilova ochilganda serverlar va qoidalar yangilanadi.</string>
     <string name="settings_ping_on_start_title">Ishga tushganda tarmoqni tekshirish</string>
-    <string name="settings_ping_on_start_text">Hozir qaysi tarmoq ekani darhol koʻrinadi: Home yoki LTE.</string>
+    <string name="settings_ping_on_start_text">Hozir qaysi tarmoq ekani darhol koʻrinadi: Standard yoki LTE.</string>
     <string name="settings_ping_type_title">Serverlarni qanday tekshirish</string>
     <string name="settings_ping_real">Server orqali</string>
     <string name="settings_ping_real_hint">Server orqali haqiqiy tezlikni tekshiradi. Tavsiya etamiz.</string>
@@ -230,7 +230,7 @@
     <string name="settings_subs_title">Obunalar</string>
     <string name="settings_subs_refresh_all">Barcha obunalarni yangilash</string>
     <string name="settings_subs_empty_title">Hozircha obunalar yoʻq</string>
-    <string name="settings_subs_empty_text">Bitta yoki bir nechtasini qoʻshing: Volta ularning serverlarini umumiy roʻyxatga birlashtiradi va oʻzi Home va LTE guruhlariga ajratadi.</string>
+    <string name="settings_subs_empty_text">Bitta yoki bir nechtasini qoʻshing: Volta ularning serverlarini umumiy roʻyxatga birlashtiradi va oʻzi Standard va LTE guruhlariga ajratadi.</string>
     <string name="settings_subs_lead">Nomini oʻzgartirish yoki oʻchirish uchun obunani bosing.</string>
     <string name="settings_subs_delete_question">Obuna oʻchirilsinmi?</string>
     <string name="settings_subs_delete_text">Uning serverlari va qoidalari ham oʻchadi. Boshqa obunalar oʻzgarmaydi.</string>

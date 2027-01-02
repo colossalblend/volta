@@ -37,6 +37,18 @@ class CoreConfigSamplesTest {
         val ws = servers.getValue("vless-tls-ws")
         val out = servers.map { (name, server) -> name to ConfigBuilder.build(server, null) }
             .toMutableList()
+        val proxies = requireNotNull(ConfigParser.proxyList("http://proxy.example:8080\nhttps://u:p%40ss+1@proxy.example:443\nsocks5://[::1]:1080"))
+        assertTrue(proxies.size == 3 && proxies[1].uuid == "p@ss+1" && proxies[1].sni == "proxy.example")
+        assertTrue(ConfigParser.proxyList("https://example.org/sub/token") == null)
+        assertTrue(ConfigParser.proxyList("http://proxy.example:8080\nsocks5://bad:99999") == null)
+        proxies.forEachIndexed { index, server ->
+            val config = ConfigBuilder.build(server, null)
+            val ob = JsonParser.parseString(config).asJsonObject.getAsJsonArray("outbounds")
+                .first { it.asJsonObject.get("tag").asString == "proxy" }.asJsonObject
+            assertTrue(ob.get("protocol").asString == if (index == 2) "socks" else "http")
+            if (index == 1) assertTrue(ob.getAsJsonObject("streamSettings").get("security").asString == "tls")
+            out += "proxy-$index" to config
+        }
         // The built-in routing sets, so the geosite/geoip names they use are checked too.
         RoutingEngine.builtInProfiles().forEachIndexed { i, profile ->
             out += "routing-$i" to ConfigBuilder.build(ws, profile)

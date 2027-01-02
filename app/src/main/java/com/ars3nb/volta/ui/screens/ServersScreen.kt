@@ -681,8 +681,8 @@ private fun poolAccent(pool: ServerPool): Color = when (pool) {
 }
 
 private fun scopeLabel(scope: BalancerScope): String = when (scope) {
-    BalancerScope.ALL -> "Home+LTE"
-    BalancerScope.NORMAL -> "Home"
+    BalancerScope.ALL -> "Standard+LTE"
+    BalancerScope.NORMAL -> "Standard"
     BalancerScope.BYPASS -> "LTE"
 }
 
@@ -821,7 +821,7 @@ private fun <T : Any> FilterMenu(title: String, selected: T?, values: Map<T, Str
 @Composable
 private fun poolLabel(pool: ServerPool): String = when (pool) {
     ServerPool.ALL -> stringResource(R.string.servers_pool_all)
-    ServerPool.NORMAL -> "Home"
+    ServerPool.NORMAL -> "Standard"
     ServerPool.BYPASS_WHITELIST -> "LTE"
     ServerPool.AUTO -> stringResource(R.string.servers_pool_balancers)
 }

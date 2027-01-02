@@ -307,10 +307,11 @@ fun HomeContent(
         )
     }
     // SubscriptionScope already checks eligibility, including provider balancers.
-    val (homeCount, lteCount) = remember(state.servers, limit) {
+    val (homeCount, lteCount, proxyCount) = remember(state.servers, limit) {
         val scoped = SubscriptionScope.pool(state.servers, limit, scope = null)
-        val home = scoped.count { it.role == ServerRole.NORMAL }
-        home to (scoped.size - home)
+        val home = scoped.count { !it.isProxy && it.role == ServerRole.NORMAL }
+        val proxies = scoped.count { it.isProxy }
+        Triple(home, scoped.size - home - proxies, proxies)
     }
     val working = phase != ConnectPhase.IDLE
     // A live tunnel never looks off while it moves: a pick by hand, the guard, or the
@@ -464,6 +465,11 @@ fun HomeContent(
                                     onSelect = onSelectMode,
                                     onLteMissing = onLteMissing
                                 )
+                                if (proxyCount > 0 || mode == ConnectMode.AUTO_PROXY) VoltaChip(
+                                    text = stringResource(R.string.auto_proxy) + " · " + proxyCount,
+                                    selected = mode == ConnectMode.AUTO_PROXY,
+                                    onClick = { onSelectMode(ConnectMode.AUTO_PROXY) }
+                                )
                                 if (mode != ConnectMode.MANUAL) {
                                     VoltaChip(
                                         text = stringResource(R.string.servers_filter_gaming),
@@ -600,7 +606,7 @@ private fun TopBar(regime: NetworkRegime, ip: String?, country: String?, onAdd: 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Volta", style = MaterialTheme.typography.headlineSmall, color = scheme.onBackground)
                 val (label, color) = when (regime) {
-                    NetworkRegime.OPEN -> "Home" to palette.home
+                    NetworkRegime.OPEN -> "Standard" to palette.home
                     NetworkRegime.WHITELIST_ONLY -> "LTE" to palette.lte
                     NetworkRegime.BLOCKED -> stringResource(R.string.home_regime_no_network) to palette.poor
                     NetworkRegime.UNKNOWN -> "" to Color.Transparent

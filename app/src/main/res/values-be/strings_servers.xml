@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">спасылка схаваная</string>
     <string name="servers_sub_never_updated">яшчэ не абнаўлялася</string>
     <string name="servers_sub_updated">абноўлена %1$s</string>
-    <string name="servers_network_home">Сетка Home</string>
+    <string name="servers_network_home">Сетка Standard</string>
     <string name="servers_network_lte">Сетка LTE</string>
     <string name="servers_network_offline">Няма інтэрнэту</string>
     <string name="servers_network_unchecked">Сетка не праверана</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">Чэхія</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">Аўта Home+LTE</string>
-    <string name="servers_mode_auto_home">Аўта Home</string>
+    <string name="servers_mode_auto_home_lte">Аўта Standard+LTE</string>
+    <string name="servers_mode_auto_home">Аўта Standard</string>
     <string name="servers_mode_auto_lte">Аўта LTE</string>
     <string name="servers_mode_manual">Свой сервер</string>
 

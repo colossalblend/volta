@@ -54,7 +54,7 @@
     <string name="home_phase_preparing">Готую підключення…</string>
     <string name="home_phase_waiting_network">Чекаю на мережу. Повторюю спробу підключення…</string>
     <string name="home_phase_rechecking">Перевіряємо доступ…</string>
-    <string name="home_phase_probing">Перевіряю мережу: Home чи LTE…</string>
+    <string name="home_phase_probing">Перевіряю мережу: Standard чи LTE…</string>
     <string name="home_phase_measuring">Шукаю найшвидший сервер…</string>
     <string name="home_phase_refining">Порівнюю найкращі сервери…</string>
     <string name="home_err_paste_link">Вставте посилання на підписку</string>
@@ -80,7 +80,7 @@
     <string name="home_err_subscription_download">Не вдалося завантажити підписку. Перевірте інтернет.</string>
     <string name="home_err_subscription_http">Сервіс не віддав підписку (помилка %1$s). Перевірте посилання або термін дії підписки.</string>
     <string name="home_err_subscription_empty">Підписка порожня</string>
-    <string name="home_lte_missing">У підписках немає LTE-серверів: Volta працює як Авто Home і не перевіряє сайти</string>
+    <string name="home_lte_missing">У підписках немає LTE-серверів: Volta працює як Авто Standard і не перевіряє сайти</string>
     <string name="home_tap_disc">Натисніть на диск, щоб увімкнути VPN</string>
     <string name="home_add_subscription_first">Спочатку додайте підписку</string>
     <string name="home_regime_no_network">немає мережі</string>
@@ -89,7 +89,7 @@
     <string name="home_server_fastest">Найшвидший</string>
     <string name="home_server_open_list">Відкрийте список, щоб вибрати</string>
     <string name="home_server_on_connect">Знайду під час підключення</string>
-    <string name="home_first_subscription">Вставте посилання від VPN-сервісу. Сервери розкладуться за групами Home і LTE, решта налаштувань підтягнеться сама.</string>
+    <string name="home_first_subscription">Вставте посилання від VPN-сервісу. Сервери розкладуться за групами Standard і LTE, решта налаштувань підтягнеться сама.</string>
     <string name="home_add_subscription">Додати підписку</string>
     <string name="home_routing">Маршрутизація: %1$s</string>
     <string name="home_routing_builtin">вбудована</string>
@@ -123,8 +123,8 @@
     <string name="home_caption_tap_cancels">Ще одне натискання скасує</string>
     <string name="home_mode_manual_short">Свій</string>
     <string name="home_group_empty">порожньо</string>
-    <string name="home_mode_auto_home_lte">Авто Home+LTE</string>
-    <string name="home_mode_auto_home">Авто Home</string>
+    <string name="home_mode_auto_home_lte">Авто Standard+LTE</string>
+    <string name="home_mode_auto_home">Авто Standard</string>
     <string name="home_mode_auto_lte">Авто LTE</string>
     <string name="home_mode_own_server">Свій сервер</string>
     <string name="home_group_no_servers">немає серверів</string>
@@ -183,7 +183,7 @@
     <string name="home_tile_connect_failed">не вдалося підключитися</string>
     <string name="home_tile_picking">Підбираю сервер…</string>
     <string name="home_tile_on">Увімкнено</string>
-    <string name="home_tile_off_as_home">Вимкнено · як Home</string>
+    <string name="home_tile_off_as_home">Вимкнено · як Standard</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. Натисніть, щоб вимкнути</string>
     <string name="home_tile_off_description">Volta %1$s вимкнено. Натисніть, щоб увімкнути</string>
     <string name="home_tile_added">Плитку «%1$s» додано до шторки</string>
@@ -226,4 +226,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">Вибирати з</string>
+    <string name="auto_all">Обидва</string>
+    <string name="proxy_label">Проксі</string>
+    <string name="auto_proxy">Авто · Проксі</string>
+    <string name="auto_groups_hint">Standard — звичайні сервери.\nLTE — сервери для обходу білих списків у мобільній мережі.</string>
+    <string name="proxy_hint">Один проксі на рядок. Укажіть протокол і порт. Трафік іде через VPN Android.</string>
 </resources>

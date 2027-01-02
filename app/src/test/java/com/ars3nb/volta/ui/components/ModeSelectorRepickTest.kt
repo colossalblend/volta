@@ -37,7 +37,7 @@ class ModeSelectorRepickTest {
     @Test
     fun selectedHomeAndLteStillSendsATap() {
         show(ConnectMode.AUTO_HOME_LTE, lte = 1)
-        compose.onNodeWithText("Home+LTE").performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.auto_all)).performClick()
         compose.runOnIdle { assertEquals(listOf(ConnectMode.AUTO_HOME_LTE), selected) }
     }
 

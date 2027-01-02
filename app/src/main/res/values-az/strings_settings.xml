@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Açılışda abunələri yenilə</string>
     <string name="settings_refresh_on_launch_text">Tətbiq açılanda serverlər və qaydalar yenilənir.</string>
     <string name="settings_ping_on_start_title">Açılışda şəbəkəni yoxla</string>
-    <string name="settings_ping_on_start_text">Hazırda hansı şəbəkə olduğu dərhal görünür: Home, yoxsa LTE.</string>
+    <string name="settings_ping_on_start_text">Hazırda hansı şəbəkə olduğu dərhal görünür: Standard, yoxsa LTE.</string>
     <string name="settings_ping_type_title">Serverləri necə yoxlamalı</string>
     <string name="settings_ping_real">Server vasitəsilə</string>
     <string name="settings_ping_real_hint">Server vasitəsilə real sürəti yoxlayır. Tövsiyə edirik.</string>
@@ -230,7 +230,7 @@
     <string name="settings_subs_title">Abunələr</string>
     <string name="settings_subs_refresh_all">Bütün abunələri yenilə</string>
     <string name="settings_subs_empty_title">Hələ abunə yoxdur</string>
-    <string name="settings_subs_empty_text">Bir və ya bir neçəsini əlavə edin: Volta onların serverlərini ümumi siyahıda birləşdirəcək və özü Home və LTE qruplarına bölüşdürəcək.</string>
+    <string name="settings_subs_empty_text">Bir və ya bir neçəsini əlavə edin: Volta onların serverlərini ümumi siyahıda birləşdirəcək və özü Standard və LTE qruplarına bölüşdürəcək.</string>
     <string name="settings_subs_lead">Adını dəyişmək və ya silmək üçün abunəyə toxunun.</string>
     <string name="settings_subs_delete_question">Abunə silinsin?</string>
     <string name="settings_subs_delete_text">Onun serverləri və qaydaları da silinəcək. Digər abunələr olduğu kimi qalacaq.</string>

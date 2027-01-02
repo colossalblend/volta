@@ -50,7 +50,7 @@
     <string name="home_phase_preparing">Қосылуға дайындалуда…</string>
     <string name="home_phase_waiting_network">Желі күтілуде. Қосылу әрекеті автоматты түрде қайталанады…</string>
     <string name="home_phase_rechecking">Қолжетімділік тексерілуде…</string>
-    <string name="home_phase_probing">Желіні тексеруде: Home әлде LTE…</string>
+    <string name="home_phase_probing">Желіні тексеруде: Standard әлде LTE…</string>
     <string name="home_phase_measuring">Ең жылдам серверді іздеуде…</string>
     <string name="home_phase_refining">Ең жақсы серверлерді салыстыруда…</string>
     <string name="home_err_paste_link">Жазылым сілтемесін қойыңыз</string>
@@ -76,7 +76,7 @@
     <string name="home_err_subscription_download">Жазылымды жүктеу мүмкін болмады. Интернетті тексеріңіз.</string>
     <string name="home_err_subscription_http">Қызмет жазылымды бермеді (қате %1$s). Сілтемені немесе жазылым мерзімін тексеріңіз.</string>
     <string name="home_err_subscription_empty">Жазылым бос</string>
-    <string name="home_lte_missing">Жазылымдарда LTE серверлері жоқ: Volta Авто Home ретінде жұмыс істейді және сайттарды тексермейді</string>
+    <string name="home_lte_missing">Жазылымдарда LTE серверлері жоқ: Volta Авто Standard ретінде жұмыс істейді және сайттарды тексермейді</string>
     <string name="home_tap_disc">VPN қосу үшін дискіні басыңыз</string>
     <string name="home_add_subscription_first">Алдымен жазылым қосыңыз</string>
     <string name="home_regime_no_network">желі жоқ</string>
@@ -85,7 +85,7 @@
     <string name="home_server_fastest">Ең жылдамы</string>
     <string name="home_server_open_list">Таңдау үшін тізімді ашыңыз</string>
     <string name="home_server_on_connect">Қосылғанда табамын</string>
-    <string name="home_first_subscription">VPN қызметінен алған сілтемені қойыңыз. Серверлер Home және LTE топтарына бөлінеді, қалған баптаулар өздігінен орнатылады.</string>
+    <string name="home_first_subscription">VPN қызметінен алған сілтемені қойыңыз. Серверлер Standard және LTE топтарына бөлінеді, қалған баптаулар өздігінен орнатылады.</string>
     <string name="home_add_subscription">Жазылым қосу</string>
     <string name="home_routing">Бағыттау: %1$s</string>
     <string name="home_routing_builtin">кіріктірілген</string>
@@ -119,8 +119,8 @@
     <string name="home_caption_tap_cancels">Тағы бір басу тоқтатады</string>
     <string name="home_mode_manual_short">Өзім</string>
     <string name="home_group_empty">бос</string>
-    <string name="home_mode_auto_home_lte">Авто Home+LTE</string>
-    <string name="home_mode_auto_home">Авто Home</string>
+    <string name="home_mode_auto_home_lte">Авто Standard+LTE</string>
+    <string name="home_mode_auto_home">Авто Standard</string>
     <string name="home_mode_auto_lte">Авто LTE</string>
     <string name="home_mode_own_server">Өз серверіңіз</string>
     <string name="home_group_no_servers">сервер жоқ</string>
@@ -177,7 +177,7 @@
     <string name="home_tile_connect_failed">қосылу мүмкін болмады</string>
     <string name="home_tile_picking">Сервер таңдалуда…</string>
     <string name="home_tile_on">Қосулы</string>
-    <string name="home_tile_off_as_home">Өшірулі · Home ретінде</string>
+    <string name="home_tile_off_as_home">Өшірулі · Standard ретінде</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. Өшіру үшін басыңыз</string>
     <string name="home_tile_off_description">Volta %1$s өшірулі. Қосу үшін басыңыз</string>
     <string name="home_tile_added">«%1$s» плиткасы жылдам баптауларға қосылды</string>
@@ -220,4 +220,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">Таңдау көзі</string>
+    <string name="auto_all">Екеуі де</string>
+    <string name="proxy_label">Прокси</string>
+    <string name="auto_proxy">Авто · Прокси</string>
+    <string name="auto_groups_hint">Standard — кәдімгі серверлер.\nLTE — мобильді желідегі ақ тізімдерді айналып өтуге арналған серверлер.</string>
+    <string name="proxy_hint">Әр жолға бір прокси, хаттама мен портты енгізіңіз. Трафик Android VPN арқылы өтеді.</string>
 </resources>

@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Іске қосқанда жазылымдарды жаңарту</string>
     <string name="settings_refresh_on_launch_text">Қолданбаны ашқанда серверлер мен ережелер жаңартылады.</string>
     <string name="settings_ping_on_start_title">Іске қосқанда желіні тексеру</string>
-    <string name="settings_ping_on_start_text">Қазір қай желі екені бірден көрінеді: Home не LTE.</string>
+    <string name="settings_ping_on_start_text">Қазір қай желі екені бірден көрінеді: Standard не LTE.</string>
     <string name="settings_ping_type_title">Серверлерді қалай тексеру</string>
     <string name="settings_ping_real">Сервер арқылы</string>
     <string name="settings_ping_real_hint">Сервер арқылы нақты жылдамдықты тексереді. Ұсынамыз.</string>
@@ -230,7 +230,7 @@
     <string name="settings_subs_title">Жазылымдар</string>
     <string name="settings_subs_refresh_all">Барлық жазылымды жаңарту</string>
     <string name="settings_subs_empty_title">Әзірге жазылым жоқ</string>
-    <string name="settings_subs_empty_text">Бір немесе бірнешеуін қосыңыз: Volta олардың серверлерін ортақ тізімге біріктіріп, Home және LTE топтарына өзі бөледі.</string>
+    <string name="settings_subs_empty_text">Бір немесе бірнешеуін қосыңыз: Volta олардың серверлерін ортақ тізімге біріктіріп, Standard және LTE топтарына өзі бөледі.</string>
     <string name="settings_subs_lead">Атын өзгерту немесе жою үшін жазылымды басыңыз.</string>
     <string name="settings_subs_delete_question">Жазылымды жою керек пе?</string>
     <string name="settings_subs_delete_text">Оның серверлері мен ережелері де жойылады. Басқа жазылымдар өзгеріссіз қалады.</string>

@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">keçid gizlidir</string>
     <string name="servers_sub_never_updated">hələ yenilənməyib</string>
     <string name="servers_sub_updated">yeniləndi: %1$s</string>
-    <string name="servers_network_home">Home şəbəkəsi</string>
+    <string name="servers_network_home">Standard şəbəkəsi</string>
     <string name="servers_network_lte">LTE şəbəkəsi</string>
     <string name="servers_network_offline">İnternet yoxdur</string>
     <string name="servers_network_unchecked">Şəbəkə yoxlanmayıb</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">Çexiya</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">Avto Home+LTE</string>
-    <string name="servers_mode_auto_home">Avto Home</string>
+    <string name="servers_mode_auto_home_lte">Avto Standard+LTE</string>
+    <string name="servers_mode_auto_home">Avto Standard</string>
     <string name="servers_mode_auto_lte">Avto LTE</string>
     <string name="servers_mode_manual">Öz serverim</string>
 

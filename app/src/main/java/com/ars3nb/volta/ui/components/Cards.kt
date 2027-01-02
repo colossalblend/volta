@@ -442,7 +442,7 @@ fun protocolBadge(server: ServerEntity): String = when (server.protocol) {
     ProtocolType.TROJAN -> "Trojan"
     ProtocolType.SHADOWSOCKS -> "SS"
     ProtocolType.SOCKS -> "SOCKS"
-    ProtocolType.HTTP -> "HTTP"
+    ProtocolType.HTTP -> if (server.security.equals("tls", true)) "HTTPS" else "HTTP"
     ProtocolType.WIREGUARD -> "WG"
     ProtocolType.HYSTERIA2 -> "HY2"
     ProtocolType.AMNEZIAWG -> if (server.network == "wg") "WG" else "AWG"
@@ -467,7 +467,7 @@ fun transportLabel(server: ServerEntity, presentation: ServerPresentation = Serv
 
 @Composable
 fun roleLabel(role: ServerRole): String = when (role) {
-    ServerRole.NORMAL -> "Home"
+    ServerRole.NORMAL -> "Standard"
     ServerRole.BYPASS_WHITELIST -> "LTE"
     ServerRole.AUTO -> stringResource(R.string.servers_role_balancer)
 }
@@ -475,7 +475,7 @@ fun roleLabel(role: ServerRole): String = when (role) {
 /** Group badge text and whether it is Home (true), LTE (false) or a balancer (null). */
 @Composable
 fun groupLabel(role: ServerRole): Pair<String, Boolean?> = when (role) {
-    ServerRole.NORMAL -> "Home" to true
+    ServerRole.NORMAL -> "Standard" to true
     ServerRole.BYPASS_WHITELIST -> "LTE" to false
     ServerRole.AUTO -> stringResource(R.string.servers_role_balancer) to null
 }
@@ -649,7 +649,7 @@ private fun GroupSplit(home: Int, lte: Int, auto: Int) {
     val palette = VoltaTheme.palette
     val neutral = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
     val parts = listOf(
-        Triple(home, palette.home, "Home"),
+        Triple(home, palette.home, "Standard"),
         Triple(lte, palette.lte, "LTE"),
         Triple(auto, neutral, stringResource(R.string.servers_pool_balancers))
     ).filter { it.first > 0 }

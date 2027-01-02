@@ -106,11 +106,11 @@ enum class BalancerScope {
  * first and pick the group that can actually work on it.
  */
 enum class ConnectMode {
-    AUTO_HOME_LTE, AUTO_HOME, AUTO_LTE, MANUAL;
+    AUTO_HOME_LTE, AUTO_HOME, AUTO_LTE, MANUAL, AUTO_PROXY;
 
     val scope: BalancerScope?
         get() = when (this) {
-            AUTO_HOME_LTE -> BalancerScope.ALL
+        AUTO_HOME_LTE, AUTO_PROXY -> BalancerScope.ALL
             AUTO_HOME -> BalancerScope.NORMAL
             AUTO_LTE -> BalancerScope.BYPASS
             MANUAL -> null
@@ -122,7 +122,8 @@ enum class ConnectMode {
         get() = when (this) {
             AUTO_HOME_LTE -> R.string.servers_mode_auto_home_lte
             AUTO_HOME -> R.string.servers_mode_auto_home
-            AUTO_LTE -> R.string.servers_mode_auto_lte
+        AUTO_LTE -> R.string.servers_mode_auto_lte
+        AUTO_PROXY -> R.string.auto_proxy
             MANUAL -> R.string.servers_mode_manual
         }
 
@@ -284,6 +285,8 @@ data class ServerEntity(
      */
     val roleFromProvider: Boolean = false
 ) {
+    val isProxy: Boolean get() = protocol == ProtocolType.SOCKS || protocol == ProtocolType.HTTP
+
     /** Ranking score: lower is better. Unmeasured and flaky nodes sink. */
     val score: Long
         get() {

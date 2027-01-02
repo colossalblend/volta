@@ -45,7 +45,7 @@ class ServerRowPresentationTest {
                 }
             }
         }
-        for (text in listOf("🇮🇹", "Italy", "№2", "AI", "VLESS · TCP", "Home")) {
+        for (text in listOf("🇮🇹", "Italy", "№2", "AI", "VLESS · TCP", "Standard")) {
             compose.onNodeWithText(text, substring = true, useUnmergedTree = true).assertIsDisplayed()
         }
         for (id in listOf(R.string.servers_filter_ai, R.string.servers_filter_gaming)) {

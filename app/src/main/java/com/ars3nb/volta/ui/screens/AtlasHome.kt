@@ -73,6 +73,7 @@ internal fun atlasModeLabel(mode: ConnectMode) = stringResource(when (mode) {
     ConnectMode.AUTO_HOME_LTE -> R.string.home_mode_auto_home_lte
     ConnectMode.AUTO_HOME -> R.string.home_mode_auto_home
     ConnectMode.AUTO_LTE -> R.string.home_mode_auto_lte
+    ConnectMode.AUTO_PROXY -> R.string.auto_proxy
     ConnectMode.MANUAL -> R.string.home_mode_manual_short
 })
 
@@ -312,14 +313,16 @@ internal fun AtlasAutoOptions(state: VoltaUiState, mode: ConnectMode, showLimit:
     var sub by remember(limit) { mutableStateOf(limit ?: 0L) }
     var games by remember { mutableStateOf(gaming) }
     var ai by remember { mutableStateOf(aiOnly) }
-    val (home, lte) = remember(state.servers, sub, ai) {
+    val (home, lte, proxies) = remember(state.servers, sub, ai) {
         val nodes = SubscriptionScope.pool(state.servers, sub.takeIf { it > 0 }, null)
             .filter { !ai || ServerNames.display(it).ai }
-        nodes.count { it.role == ServerRole.NORMAL } to nodes.count { it.role == ServerRole.BYPASS_WHITELIST }
+        Triple(nodes.count { !it.isProxy && it.role == ServerRole.NORMAL },
+            nodes.count { !it.isProxy && it.role == ServerRole.BYPASS_WHITELIST }, nodes.count { it.isProxy })
     }
     val count = when (pending) {
         ConnectMode.AUTO_HOME -> home
         ConnectMode.AUTO_LTE -> lte
+        ConnectMode.AUTO_PROXY -> proxies
         else -> home + lte
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -332,6 +335,22 @@ internal fun AtlasAutoOptions(state: VoltaUiState, mode: ConnectMode, showLimit:
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             ThreeGroupSelector(pending, home, lte, home + lte, onSelect = { pending = it })
+            Text(stringResource(R.string.auto_groups_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val proxy = pending == ConnectMode.AUTO_PROXY
+            Surface(onClick = { pending = ConnectMode.AUTO_PROXY }, shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().semantics { selected = proxy },
+                color = if (proxy) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.proxy_label), style = MaterialTheme.typography.titleSmall)
+                        Text("SOCKS5 · HTTP · HTTPS", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(serversCount(proxies), style = MaterialTheme.typography.labelMedium)
+                    if (proxy) SelectionMark()
+                }
+            }
             if (showLimit) SubscriptionLimitRow(state.subscriptions, sub) { sub = it }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AutoOption(Modifier.weight(1f), Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming), games) { games = !games }
@@ -359,10 +378,11 @@ internal fun AtlasPicker(
     val group = if (mode == ConnectMode.MANUAL) ConnectMode.AUTO_HOME_LTE else mode
     val resources = LocalContext.current.resources
     val locale = LocalConfiguration.current.locales[0]
-    val countries = remember(state.servers, hideBalancers, limit, group, locale, aiOnly) {
+    val countries = remember(state.servers, hideBalancers, limit, mode, locale, aiOnly) {
         val collator = Collator.getInstance(locale)
         state.servers.filter {
             (limit == null || it.subscriptionId == limit) && (!hideBalancers || it.role != ServerRole.AUTO) &&
+                (mode == ConnectMode.MANUAL || it.isProxy == (group == ConnectMode.AUTO_PROXY)) &&
                 (!aiOnly || ServerNames.display(it).ai) &&
                 when (group) {
                     ConnectMode.AUTO_HOME -> it.role == ServerRole.NORMAL

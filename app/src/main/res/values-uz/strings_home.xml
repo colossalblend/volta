@@ -50,7 +50,7 @@
     <string name="home_phase_preparing">Ulanishga tayyorlanmoqda…</string>
     <string name="home_phase_waiting_network">Tarmoq kutilmoqda. Ulanish avtomatik qayta urinilmoqda…</string>
     <string name="home_phase_rechecking">Kirish tekshirilmoqda…</string>
-    <string name="home_phase_probing">Tarmoq tekshirilmoqda: Home yoki LTE…</string>
+    <string name="home_phase_probing">Tarmoq tekshirilmoqda: Standard yoki LTE…</string>
     <string name="home_phase_measuring">Eng tez server qidirilmoqda…</string>
     <string name="home_phase_refining">Eng yaxshi serverlar solishtirilmoqda…</string>
     <string name="home_err_paste_link">Obuna havolasini qoʻying</string>
@@ -76,7 +76,7 @@
     <string name="home_err_subscription_download">Obunani yuklab boʻlmadi. Internetni tekshiring.</string>
     <string name="home_err_subscription_http">Xizmat obunani bermadi (xato %1$s). Havolani yoki obuna muddatini tekshiring.</string>
     <string name="home_err_subscription_empty">Obuna boʻsh</string>
-    <string name="home_lte_missing">Obunalarda LTE serverlari yoʻq: Volta Avto Home sifatida ishlaydi va saytlarni tekshirmaydi</string>
+    <string name="home_lte_missing">Obunalarda LTE serverlari yoʻq: Volta Avto Standard sifatida ishlaydi va saytlarni tekshirmaydi</string>
     <string name="home_tap_disc">VPNni yoqish uchun diskni bosing</string>
     <string name="home_add_subscription_first">Avval obuna qoʻshing</string>
     <string name="home_regime_no_network">tarmoq yoʻq</string>
@@ -85,7 +85,7 @@
     <string name="home_server_fastest">Eng tezkori</string>
     <string name="home_server_open_list">Tanlash uchun roʻyxatni oching</string>
     <string name="home_server_on_connect">Ulanayotganda topaman</string>
-    <string name="home_first_subscription">VPN xizmatidan olingan havolani qoʻying. Serverlar Home va LTE guruhlariga ajratiladi, qolgan sozlamalar oʻzi yuklanadi.</string>
+    <string name="home_first_subscription">VPN xizmatidan olingan havolani qoʻying. Serverlar Standard va LTE guruhlariga ajratiladi, qolgan sozlamalar oʻzi yuklanadi.</string>
     <string name="home_add_subscription">Obuna qoʻshish</string>
     <string name="home_routing">Marshrutlash: %1$s</string>
     <string name="home_routing_builtin">oʻrnatilgan</string>
@@ -119,8 +119,8 @@
     <string name="home_caption_tap_cancels">Yana bir bosish bekor qiladi</string>
     <string name="home_mode_manual_short">Oʻzim</string>
     <string name="home_group_empty">boʻsh</string>
-    <string name="home_mode_auto_home_lte">Avto Home+LTE</string>
-    <string name="home_mode_auto_home">Avto Home</string>
+    <string name="home_mode_auto_home_lte">Avto Standard+LTE</string>
+    <string name="home_mode_auto_home">Avto Standard</string>
     <string name="home_mode_auto_lte">Avto LTE</string>
     <string name="home_mode_own_server">Oʻz serveringiz</string>
     <string name="home_group_no_servers">server yoʻq</string>
@@ -177,7 +177,7 @@
     <string name="home_tile_connect_failed">ulanib boʻlmadi</string>
     <string name="home_tile_picking">Server tanlanmoqda…</string>
     <string name="home_tile_on">Yoqilgan</string>
-    <string name="home_tile_off_as_home">Oʻchirilgan · Home sifatida</string>
+    <string name="home_tile_off_as_home">Oʻchirilgan · Standard sifatida</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. Oʻchirish uchun bosing</string>
     <string name="home_tile_off_description">Volta %1$s oʻchirilgan. Yoqish uchun bosing</string>
     <string name="home_tile_added">«%1$s» plitkasi tezkor sozlamalarga qoʻshildi</string>
@@ -220,4 +220,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">Qayerdan tanlash</string>
+    <string name="auto_all">Ikkalasi</string>
+    <string name="proxy_label">Proksi</string>
+    <string name="auto_proxy">Avto · Proksi</string>
+    <string name="auto_groups_hint">Standard — oddiy serverlar.\nLTE — mobil internetda oq ro‘yxatlarni chetlab o‘tish uchun serverlar.</string>
+    <string name="proxy_hint">Har qatorga protokol va port bilan bitta proksi kiriting. Trafik Android VPN orqali o‘tadi.</string>
 </resources>

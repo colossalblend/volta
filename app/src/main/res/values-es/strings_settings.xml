@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Actualizar suscripciones al abrir</string>
     <string name="settings_refresh_on_launch_text">Los servidores y las reglas se actualizan al abrir la app.</string>
     <string name="settings_ping_on_start_title">Comprobar la red al abrir</string>
-    <string name="settings_ping_on_start_text">Se ve al momento en qué red estás: Home o LTE.</string>
+    <string name="settings_ping_on_start_text">Se ve al momento en qué red estás: Standard o LTE.</string>
     <string name="settings_ping_type_title">Cómo comprobar los servidores</string>
     <string name="settings_ping_real">A través del servidor</string>
     <string name="settings_ping_real_hint">Comprueba la velocidad real a través del servidor. Recomendado.</string>
@@ -236,7 +236,7 @@
     <string name="settings_subs_title">Suscripciones</string>
     <string name="settings_subs_refresh_all">Actualizar todas las suscripciones</string>
     <string name="settings_subs_empty_title">Aún no hay suscripciones</string>
-    <string name="settings_subs_empty_text">Añade una o varias: Volta juntará sus servidores en una lista común y los repartirá solo en los grupos Home y LTE.</string>
+    <string name="settings_subs_empty_text">Añade una o varias: Volta juntará sus servidores en una lista común y los repartirá solo en los grupos Standard y LTE.</string>
     <string name="settings_subs_lead">Toca una suscripción para cambiarle el nombre o eliminarla.</string>
     <string name="settings_subs_delete_question">¿Eliminar la suscripción?</string>
     <string name="settings_subs_delete_text">Se irán también sus servidores y sus reglas. Las demás suscripciones quedan como están.</string>

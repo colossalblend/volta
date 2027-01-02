@@ -50,7 +50,7 @@
     <string name="home_phase_preparing">Bağlantı hazırlanıyor…</string>
     <string name="home_phase_waiting_network">Ağ bekleniyor. Otomatik olarak yeniden deneniyor…</string>
     <string name="home_phase_rechecking">Erişim kontrol ediliyor…</string>
-    <string name="home_phase_probing">Ağ kontrol ediliyor: Home mu, LTE mi…</string>
+    <string name="home_phase_probing">Ağ kontrol ediliyor: Standard mu, LTE mi…</string>
     <string name="home_phase_measuring">En hızlı sunucu aranıyor…</string>
     <string name="home_phase_refining">En iyi sunucular karşılaştırılıyor…</string>
     <string name="home_err_paste_link">Bir abonelik bağlantısı yapıştırın</string>
@@ -76,7 +76,7 @@
     <string name="home_err_subscription_download">Abonelik indirilemedi. İnternet bağlantınızı kontrol edin.</string>
     <string name="home_err_subscription_http">Hizmet aboneliği göndermedi (hata %1$s). Bağlantıyı veya aboneliğin süresini kontrol edin.</string>
     <string name="home_err_subscription_empty">Abonelik boş</string>
-    <string name="home_lte_missing">Aboneliklerde LTE sunucusu yok: Volta Otomatik Home olarak çalışıyor ve siteleri kontrol etmiyor</string>
+    <string name="home_lte_missing">Aboneliklerde LTE sunucusu yok: Volta Otomatik Standard olarak çalışıyor ve siteleri kontrol etmiyor</string>
     <string name="home_tap_disc">VPN\'i açmak için diske dokunun</string>
     <string name="home_add_subscription_first">Önce bir abonelik ekleyin</string>
     <string name="home_regime_no_network">ağ yok</string>
@@ -85,7 +85,7 @@
     <string name="home_server_fastest">En hızlısı</string>
     <string name="home_server_open_list">Seçmek için listeyi açın</string>
     <string name="home_server_on_connect">Bağlanırken bulacağım</string>
-    <string name="home_first_subscription">VPN hizmetinden aldığınız bağlantıyı yapıştırın. Sunucular Home ve LTE gruplarına ayrılır, diğer ayarlar kendiliğinden gelir.</string>
+    <string name="home_first_subscription">VPN hizmetinden aldığınız bağlantıyı yapıştırın. Sunucular Standard ve LTE gruplarına ayrılır, diğer ayarlar kendiliğinden gelir.</string>
     <string name="home_add_subscription">Abonelik ekle</string>
     <string name="home_routing">Yönlendirme: %1$s</string>
     <string name="home_routing_builtin">yerleşik</string>
@@ -119,8 +119,8 @@
     <string name="home_caption_tap_cancels">Bir kez daha dokunursanız iptal edilir</string>
     <string name="home_mode_manual_short">Kendi</string>
     <string name="home_group_empty">boş</string>
-    <string name="home_mode_auto_home_lte">Otomatik Home+LTE</string>
-    <string name="home_mode_auto_home">Otomatik Home</string>
+    <string name="home_mode_auto_home_lte">Otomatik Standard+LTE</string>
+    <string name="home_mode_auto_home">Otomatik Standard</string>
     <string name="home_mode_auto_lte">Otomatik LTE</string>
     <string name="home_mode_own_server">Kendi sunucunuz</string>
     <string name="home_group_no_servers">sunucu yok</string>
@@ -177,7 +177,7 @@
     <string name="home_tile_connect_failed">bağlanılamadı</string>
     <string name="home_tile_picking">Sunucu seçiliyor…</string>
     <string name="home_tile_on">Açık</string>
-    <string name="home_tile_off_as_home">Kapalı · Home olarak</string>
+    <string name="home_tile_off_as_home">Kapalı · Standard olarak</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. Kapatmak için dokunun</string>
     <string name="home_tile_off_description">Volta %1$s kapalı. Açmak için dokunun</string>
     <string name="home_tile_added">“%1$s” kutucuğu Hızlı Ayarlar\'a eklendi</string>
@@ -220,4 +220,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">Şuradan seç</string>
+    <string name="auto_all">İkisi</string>
+    <string name="proxy_label">Proxy</string>
+    <string name="auto_proxy">Oto · Proxy</string>
+    <string name="auto_groups_hint">Standard — normal sunucular.\nLTE — mobil ağdaki izin listelerini aşmak için sunucular.</string>
+    <string name="proxy_hint">Her satıra protokol ve bağlantı noktasıyla bir proxy girin. Trafik Android VPN üzerinden geçer.</string>
 </resources>

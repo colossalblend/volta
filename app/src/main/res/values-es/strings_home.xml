@@ -50,7 +50,7 @@
     <string name="home_phase_preparing">Preparando la conexión…</string>
     <string name="home_phase_waiting_network">Esperando la red. Reintentando automáticamente…</string>
     <string name="home_phase_rechecking">Comprobando el acceso…</string>
-    <string name="home_phase_probing">Comprobando la red: Home o LTE…</string>
+    <string name="home_phase_probing">Comprobando la red: Standard o LTE…</string>
     <string name="home_phase_measuring">Buscando el servidor más rápido…</string>
     <string name="home_phase_refining">Comparando los mejores servidores…</string>
     <string name="home_err_paste_link">Pega un enlace de suscripción</string>
@@ -76,7 +76,7 @@
     <string name="home_err_subscription_download">No se pudo descargar la suscripción. Revisa tu internet.</string>
     <string name="home_err_subscription_http">El servicio no entregó la suscripción (error %1$s). Revisa el enlace o la vigencia de la suscripción.</string>
     <string name="home_err_subscription_empty">La suscripción está vacía</string>
-    <string name="home_lte_missing">Tus suscripciones no tienen servidores LTE: Volta funciona como Auto Home y no comprueba sitios</string>
+    <string name="home_lte_missing">Tus suscripciones no tienen servidores LTE: Volta funciona como Auto Standard y no comprueba sitios</string>
     <string name="home_tap_disc">Toca el disco para activar la VPN</string>
     <string name="home_add_subscription_first">Primero añade una suscripción</string>
     <string name="home_regime_no_network">sin red</string>
@@ -85,7 +85,7 @@
     <string name="home_server_fastest">El más rápido</string>
     <string name="home_server_open_list">Abre la lista para elegir</string>
     <string name="home_server_on_connect">Lo buscaré al conectar</string>
-    <string name="home_first_subscription">Pega el enlace de tu servicio VPN. Los servidores se repartirán en los grupos Home y LTE, y el resto de ajustes llegará solo.</string>
+    <string name="home_first_subscription">Pega el enlace de tu servicio VPN. Los servidores se repartirán en los grupos Standard y LTE, y el resto de ajustes llegará solo.</string>
     <string name="home_add_subscription">Añadir suscripción</string>
     <string name="home_routing">Enrutamiento: %1$s</string>
     <string name="home_routing_builtin">integrado</string>
@@ -119,8 +119,8 @@
     <string name="home_caption_tap_cancels">Otro toque lo cancela</string>
     <string name="home_mode_manual_short">Manual</string>
     <string name="home_group_empty">vacío</string>
-    <string name="home_mode_auto_home_lte">Auto Home+LTE</string>
-    <string name="home_mode_auto_home">Auto Home</string>
+    <string name="home_mode_auto_home_lte">Auto Standard+LTE</string>
+    <string name="home_mode_auto_home">Auto Standard</string>
     <string name="home_mode_auto_lte">Auto LTE</string>
     <string name="home_mode_own_server">Tu servidor</string>
     <string name="home_group_no_servers">sin servidores</string>
@@ -177,7 +177,7 @@
     <string name="home_tile_connect_failed">no se pudo conectar</string>
     <string name="home_tile_picking">Eligiendo servidor…</string>
     <string name="home_tile_on">Activado</string>
-    <string name="home_tile_off_as_home">Desactivado · como Home</string>
+    <string name="home_tile_off_as_home">Desactivado · como Standard</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. Toca para desactivar</string>
     <string name="home_tile_off_description">Volta %1$s está desactivado. Toca para activar</string>
     <string name="home_tile_added">El icono «%1$s» se añadió a los ajustes rápidos</string>
@@ -220,4 +220,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">Elegir de</string>
+    <string name="auto_all">Ambos</string>
+    <string name="proxy_label">Proxies</string>
+    <string name="auto_proxy">Auto · Proxies</string>
+    <string name="auto_groups_hint">Standard — servidores normales.\nLTE — servidores para eludir listas de permitidos en redes móviles.</string>
+    <string name="proxy_hint">Un proxy por línea con protocolo y puerto. El tráfico pasa por la VPN de Android.</string>
 </resources>

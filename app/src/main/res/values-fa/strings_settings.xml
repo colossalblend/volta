@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">به‌روزرسانی اشتراک‌ها هنگام اجرا</string>
     <string name="settings_refresh_on_launch_text">با باز کردن برنامه، سرورها و قوانین به‌روز می‌شوند.</string>
     <string name="settings_ping_on_start_title">بررسی شبکه هنگام اجرا</string>
-    <string name="settings_ping_on_start_text">بلافاصله معلوم می‌شود الان کدام شبکه است: Home یا LTE.</string>
+    <string name="settings_ping_on_start_text">بلافاصله معلوم می‌شود الان کدام شبکه است: Standard یا LTE.</string>
     <string name="settings_ping_type_title">روش بررسی سرورها</string>
     <string name="settings_ping_real">از طریق سرور</string>
     <string name="settings_ping_real_hint">سرعت واقعی را از طریق سرور بررسی می‌کند. پیشنهاد ما همین است.</string>
@@ -230,7 +230,7 @@
     <string name="settings_subs_title">اشتراک‌ها</string>
     <string name="settings_subs_refresh_all">به‌روزرسانی همهٔ اشتراک‌ها</string>
     <string name="settings_subs_empty_title">هنوز اشتراکی نیست</string>
-    <string name="settings_subs_empty_text">یک یا چند اشتراک اضافه کنید: Volta سرورهایشان را در یک فهرست مشترک جمع می‌کند و خودش در گروه‌های Home و LTE مرتب می‌کند.</string>
+    <string name="settings_subs_empty_text">یک یا چند اشتراک اضافه کنید: Volta سرورهایشان را در یک فهرست مشترک جمع می‌کند و خودش در گروه‌های Standard و LTE مرتب می‌کند.</string>
     <string name="settings_subs_lead">برای تغییر نام یا حذف، روی اشتراک ضربه بزنید.</string>
     <string name="settings_subs_delete_question">اشتراک حذف شود؟</string>
     <string name="settings_subs_delete_text">سرورها و قوانین آن هم حذف می‌شوند. اشتراک‌های دیگر دست‌نخورده می‌مانند.</string>

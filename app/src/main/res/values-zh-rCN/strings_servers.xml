@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">链接已隐藏</string>
     <string name="servers_sub_never_updated">尚未更新</string>
     <string name="servers_sub_updated">更新于%1$s</string>
-    <string name="servers_network_home">Home 网络</string>
+    <string name="servers_network_home">Standard 网络</string>
     <string name="servers_network_lte">LTE 网络</string>
     <string name="servers_network_offline">无网络</string>
     <string name="servers_network_unchecked">网络未检测</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">捷克</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">自动 Home+LTE</string>
-    <string name="servers_mode_auto_home">自动 Home</string>
+    <string name="servers_mode_auto_home_lte">自动 Standard+LTE</string>
+    <string name="servers_mode_auto_home">自动 Standard</string>
     <string name="servers_mode_auto_lte">自动 LTE</string>
     <string name="servers_mode_manual">自选服务器</string>
 

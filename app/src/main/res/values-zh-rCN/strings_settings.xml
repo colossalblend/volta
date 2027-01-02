@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">启动时更新订阅</string>
     <string name="settings_refresh_on_launch_text">打开应用时更新服务器和规则。</string>
     <string name="settings_ping_on_start_title">启动时检测网络</string>
-    <string name="settings_ping_on_start_text">一眼看出当前是哪种网络：Home 还是 LTE。</string>
+    <string name="settings_ping_on_start_text">一眼看出当前是哪种网络：Standard 还是 LTE。</string>
     <string name="settings_ping_type_title">服务器检测方式</string>
     <string name="settings_ping_real">经由服务器</string>
     <string name="settings_ping_real_hint">通过服务器检测真实速度。推荐。</string>
@@ -224,7 +224,7 @@
     <string name="settings_subs_title">订阅</string>
     <string name="settings_subs_refresh_all">更新全部订阅</string>
     <string name="settings_subs_empty_title">还没有订阅</string>
-    <string name="settings_subs_empty_text">添加一个或多个：Volta 会把它们的服务器合并成一个列表，并自动分到 Home 和 LTE 组。</string>
+    <string name="settings_subs_empty_text">添加一个或多个：Volta 会把它们的服务器合并成一个列表，并自动分到 Standard 和 LTE 组。</string>
     <string name="settings_subs_lead">点按订阅可重命名或删除。</string>
     <string name="settings_subs_delete_question">删除订阅？</string>
     <string name="settings_subs_delete_text">它的服务器和规则也会被删除。其他订阅保持不变。</string>

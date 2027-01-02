@@ -55,7 +55,7 @@
     <string name="servers_sub_link_hidden">lien masqué</string>
     <string name="servers_sub_never_updated">pas encore actualisé</string>
     <string name="servers_sub_updated">actualisé %1$s</string>
-    <string name="servers_network_home">Réseau Home</string>
+    <string name="servers_network_home">Réseau Standard</string>
     <string name="servers_network_lte">Réseau LTE</string>
     <string name="servers_network_offline">Pas d’internet</string>
     <string name="servers_network_unchecked">Réseau non vérifié</string>
@@ -86,8 +86,8 @@
     <string name="servers_country_cz">Tchéquie</string>
 
     <!-- Connect modes -->
-    <string name="servers_mode_auto_home_lte">Auto Home+LTE</string>
-    <string name="servers_mode_auto_home">Auto Home</string>
+    <string name="servers_mode_auto_home_lte">Auto Standard+LTE</string>
+    <string name="servers_mode_auto_home">Auto Standard</string>
     <string name="servers_mode_auto_lte">Auto LTE</string>
     <string name="servers_mode_manual">Mon serveur</string>
 

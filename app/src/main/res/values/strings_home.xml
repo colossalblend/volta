@@ -51,7 +51,7 @@
     <string name="home_phase_preparing">Getting ready to connect…</string>
     <string name="home_phase_waiting_network">Waiting for network. Retrying automatically…</string>
     <string name="home_phase_rechecking">Checking access…</string>
-    <string name="home_phase_probing">Checking the network: Home or LTE…</string>
+    <string name="home_phase_probing">Checking the network: Standard or LTE…</string>
     <string name="home_phase_measuring">Looking for the fastest server…</string>
     <string name="home_phase_refining">Comparing the best servers…</string>
     <string name="home_err_paste_link">Paste a subscription link</string>
@@ -77,7 +77,7 @@
     <string name="home_err_subscription_download">Couldn\'t download the subscription. Check your internet connection.</string>
     <string name="home_err_subscription_http">The service didn\'t hand over the subscription (error %1$s). Check the link or whether the subscription has run out.</string>
     <string name="home_err_subscription_empty">The subscription is empty</string>
-    <string name="home_lte_missing">No LTE servers in the current selection. Auto mode uses Home.</string>
+    <string name="home_lte_missing">No LTE servers in the current selection. Auto mode uses Standard.</string>
     <string name="home_tap_disc">Tap the disc to turn on the VPN</string>
     <string name="home_add_subscription_first">Add a subscription first</string>
     <string name="home_regime_no_network">no network</string>
@@ -86,7 +86,7 @@
     <string name="home_server_fastest">The fastest</string>
     <string name="home_server_open_list">Open the list to choose one</string>
     <string name="home_server_on_connect">I\'ll find one when you connect</string>
-    <string name="home_first_subscription">Paste the link from your VPN service. The servers will be sorted into the Home and LTE groups, and the other settings will come in on their own.</string>
+    <string name="home_first_subscription">Paste the link from your VPN service. The servers will be sorted into the Standard and LTE groups, and the other settings will come in on their own.</string>
     <string name="home_add_subscription">Add subscription</string>
     <string name="home_routing">Routing: %1$s</string>
     <string name="home_routing_builtin">built-in</string>
@@ -120,8 +120,8 @@
     <string name="home_caption_tap_cancels">Tap again to cancel</string>
     <string name="home_mode_manual_short">Manual</string>
     <string name="home_group_empty">empty</string>
-    <string name="home_mode_auto_home_lte">Auto Home+LTE</string>
-    <string name="home_mode_auto_home">Auto Home</string>
+    <string name="home_mode_auto_home_lte">Auto Standard+LTE</string>
+    <string name="home_mode_auto_home">Auto Standard</string>
     <string name="home_mode_auto_lte">Auto LTE</string>
     <string name="home_mode_own_server">Your server</string>
     <string name="home_group_no_servers">no servers</string>
@@ -178,7 +178,7 @@
     <string name="home_tile_connect_failed">couldn\'t connect</string>
     <string name="home_tile_picking">Picking a server…</string>
     <string name="home_tile_on">On</string>
-    <string name="home_tile_off_as_home">Off · as Home</string>
+    <string name="home_tile_off_as_home">Off · as Standard</string>
     <string name="home_tile_on_description">Volta %1$s: %2$s. Tap to turn off</string>
     <string name="home_tile_off_description">Volta %1$s is off. Tap to turn on</string>
     <string name="home_tile_added">The “%1$s” tile was added to Quick Settings</string>
@@ -221,4 +221,9 @@
 
     <!-- Auto by subscription -->
     <string name="home_auto_scope_label">Pick from</string>
+    <string name="auto_all">Both</string>
+    <string name="proxy_label">Proxies</string>
+    <string name="auto_proxy">Auto · Proxies</string>
+    <string name="auto_groups_hint">Standard — regular servers.\nLTE — servers for bypassing mobile network allowlists.</string>
+    <string name="proxy_hint">One proxy per line. Include the protocol and port. Traffic uses Android VPN.</string>
 </resources>

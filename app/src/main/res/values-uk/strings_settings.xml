@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">Оновлювати підписки під час запуску</string>
     <string name="settings_refresh_on_launch_text">Сервери й правила оновлюються, коли ви відкриваєте застосунок.</string>
     <string name="settings_ping_on_start_title">Перевіряти мережу під час запуску</string>
-    <string name="settings_ping_on_start_text">Одразу видно, яка зараз мережа: Home чи LTE.</string>
+    <string name="settings_ping_on_start_text">Одразу видно, яка зараз мережа: Standard чи LTE.</string>
     <string name="settings_ping_type_title">Як перевіряти сервери</string>
     <string name="settings_ping_real">Через сервер</string>
     <string name="settings_ping_real_hint">Перевіряє справжню швидкість через сервер. Рекомендуємо.</string>
@@ -242,7 +242,7 @@
     <string name="settings_subs_title">Підписки</string>
     <string name="settings_subs_refresh_all">Оновити всі підписки</string>
     <string name="settings_subs_empty_title">Підписок поки немає</string>
-    <string name="settings_subs_empty_text">Додайте одну чи кілька: Volta об’єднає їхні сервери в спільний список і сама розкладе за групами Home і LTE.</string>
+    <string name="settings_subs_empty_text">Додайте одну чи кілька: Volta об’єднає їхні сервери в спільний список і сама розкладе за групами Standard і LTE.</string>
     <string name="settings_subs_lead">Натисніть на підписку, щоб перейменувати або видалити її.</string>
     <string name="settings_subs_delete_question">Видалити підписку?</string>
     <string name="settings_subs_delete_text">Зникнуть її сервери та її правила. Інші підписки залишаться як є.</string>

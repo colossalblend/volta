@@ -34,7 +34,7 @@
     <string name="settings_refresh_on_launch_title">تحديث الاشتراكات عند الفتح</string>
     <string name="settings_refresh_on_launch_text">تُحدَّث الخوادم والقواعد عند فتح التطبيق.</string>
     <string name="settings_ping_on_start_title">فحص الشبكة عند الفتح</string>
-    <string name="settings_ping_on_start_text">يظهر فورًا نوع الشبكة الحالية: Home أو LTE.</string>
+    <string name="settings_ping_on_start_text">يظهر فورًا نوع الشبكة الحالية: Standard أو LTE.</string>
     <string name="settings_ping_type_title">طريقة فحص الخوادم</string>
     <string name="settings_ping_real">عبر الخادم</string>
     <string name="settings_ping_real_hint">يفحص السرعة الفعلية عبر الخادم. موصى به.</string>
@@ -254,7 +254,7 @@
     <string name="settings_subs_title">الاشتراكات</string>
     <string name="settings_subs_refresh_all">تحديث كل الاشتراكات</string>
     <string name="settings_subs_empty_title">لا توجد اشتراكات بعد</string>
-    <string name="settings_subs_empty_text">أضف اشتراكًا أو أكثر: سيجمع Volta خوادمها في قائمة واحدة ويوزّعها بنفسه على مجموعتي Home وLTE.</string>
+    <string name="settings_subs_empty_text">أضف اشتراكًا أو أكثر: سيجمع Volta خوادمها في قائمة واحدة ويوزّعها بنفسه على مجموعتي Standard وLTE.</string>
     <string name="settings_subs_lead">اضغط على الاشتراك لإعادة تسميته أو حذفه.</string>
     <string name="settings_subs_delete_question">هل تريد حذف الاشتراك؟</string>
     <string name="settings_subs_delete_text">ستُحذف خوادمه وقواعده أيضًا. وتبقى الاشتراكات الأخرى كما هي.</string>

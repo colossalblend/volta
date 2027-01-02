@@ -97,7 +97,15 @@ fun ImportScreen(vm: VoltaViewModel, onBack: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     val state by vm.collectQuietState()
     val clipboard = LocalClipboardManager.current
-    val kind = remember(input) { ImportDetector.detect(input) }
+    var proxies by rememberSaveable { mutableStateOf(false) }
+    val kind = remember(input, proxies) {
+        if (!proxies) ImportDetector.detect(input)
+        else if (input.isBlank()) Kind.Empty
+        else com.ars3nb.volta.core.parser.ConfigParser.proxyList(input)?.let {
+            if (it.size == 1) Kind.Server(com.ars3nb.volta.ui.components.protocolBadge(it.first()))
+            else Kind.Servers(it.size)
+        } ?: Kind.Unknown
+    }
     val bluetooth = rememberBleShareAvailable()
     var receiving by remember { mutableStateOf(false) }
     // What is being sent: plain remember, never saved state, as it may be a private link.
@@ -113,7 +121,9 @@ fun ImportScreen(vm: VoltaViewModel, onBack: () -> Unit) {
 
     fun submit() {
         val value = input.trim()
-        if (kind.isSubscription) {
+        if (proxies) {
+            vm.importProxies(value) { ok -> if (ok) onBack() }
+        } else if (kind.isSubscription) {
             vm.addSubscription(name.trim(), value) { ok -> if (ok) onBack() }
         } else {
             vm.importLink(value) { ok -> if (ok) onBack() }
@@ -145,16 +155,20 @@ fun ImportScreen(vm: VoltaViewModel, onBack: () -> Unit) {
         Text(stringResource(R.string.settings_import_title), style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(4.dp))
         Text(
-            stringResource(R.string.settings_import_subtitle),
+            stringResource(if (proxies) R.string.proxy_hint else R.string.settings_import_subtitle),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
+        androidx.compose.material3.FilterChip(selected = proxies, onClick = { proxies = !proxies },
+            label = { Text(stringResource(R.string.proxy_label) + " · SOCKS5 / HTTP / HTTPS") })
+        Spacer(Modifier.height(10.dp))
 
         VoltaField(
             value = input,
             onValueChange = { input = it },
-            placeholder = stringResource(R.string.settings_import_placeholder, SERVER_SCHEMES),
+            placeholder = if (proxies) "socks5://host:1080\nhttps://user:password@host:443\nhttp://host:8080"
+                else stringResource(R.string.settings_import_placeholder, SERVER_SCHEMES),
             minLines = 4,
             maxLines = 9,
             container = MaterialTheme.colorScheme.surface,
@@ -254,7 +268,7 @@ fun ImportScreen(vm: VoltaViewModel, onBack: () -> Unit) {
                     subtitle = stringResource(R.string.share_receive_action_text),
                     onClick = { if (!state.busy) receiving = true }
                 )
-                if (kind.canSubmit && kind != Kind.Control) {
+            if (!proxies && kind.canSubmit && kind != Kind.Control) {
                     LinkRow(
                         icon = Icons.Rounded.BluetoothConnected,
                         tint = MaterialTheme.colorScheme.primary,
