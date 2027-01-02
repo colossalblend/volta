@@ -161,6 +161,7 @@ fun HomeScreen(
     val gaming by vm.gaming.collectAsStateWithLifecycle()
     val classic by vm.classic.collectAsStateWithLifecycle()
     val country by vm.autoCountry.collectAsStateWithLifecycle()
+    val aiOnly by vm.aiOnly.collectAsStateWithLifecycle()
     val hideBalancers by vm.hideBalancers.collectAsStateWithLifecycle()
     val measured by vm.measuredDecision.collectAsStateWithLifecycle()
     val spread = remember(measured, selectedId) {
@@ -185,6 +186,8 @@ fun HomeScreen(
     HomeContent(
         atlas = !classic && !LocalTv.current,
         country = country,
+        aiOnly = aiOnly,
+        onAutoOptions = vm::applyAutoOptions,
         onCountry = vm::selectCountry,
         hideBalancers = hideBalancers,
         onServer = vm::selectServer,
@@ -272,6 +275,8 @@ fun HomeContent(
     spreadMs: Long? = null,
     atlas: Boolean = false,
     country: String = "",
+    aiOnly: Boolean = false,
+    onAutoOptions: (ConnectMode, Long, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onCountry: (String, ConnectMode) -> Unit = { _, _ -> },
     hideBalancers: Boolean = true,
     onServer: (Long) -> Unit = {},
@@ -314,14 +319,19 @@ fun HomeContent(
         (switching != null && state.vpnState == VpnConnectionState.CONNECTING)
     val hasServers = state.servers.isNotEmpty()
     var picker by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf(false) }
+    if (atlas && options && hasServers) {
+        AtlasAutoOptions(state, pickerMode, limitShown, limit, gaming, aiOnly,
+            onDismiss = { options = false }, onApply = { next, sub, games, ai ->
+                options = false
+                onAutoOptions(next, if (limitShown) sub else autoSubscription, games, ai)
+            })
+    }
     if (atlas && picker && hasServers) {
-        AtlasPicker(state, mode, homeCount, lteCount, hideBalancers,
+        AtlasPicker(state, mode, aiOnly, hideBalancers,
             limit = limit, country = country, onCountry = { code, group -> picker = false; onCountry(code, group) },
             onDismiss = { picker = false }, onAll = { picker = false; onOpenServers() },
-            onMode = { picker = false; onSelectMode(it) }, onServer = { picker = false; onServer(it) },
-            onLteMissing = { picker = false; onLteMissing() }) {
-            if (limitShown) SubscriptionLimitRow(state.subscriptions, limit ?: 0L, onAutoSubscription)
-        }
+            onServer = { picker = false; onServer(it) })
     }
     // Must stay tappable while connected, otherwise a server that vanished under the
     // tunnel leaves no way to turn the VPN off.
@@ -432,17 +442,7 @@ fun HomeContent(
 
                     if (hasServers) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (atlas) Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                val flag = if (country.isEmpty()) "" else com.ars3nb.volta.core.server.Countries.byCode(country).flag + " "
-                                VoltaChip(flag + atlasModeLabel(mode), selected = true, onClick = { picker = true })
-                                if (mode != ConnectMode.MANUAL) VoltaChip(
-                                    text = stringResource(R.string.servers_filter_gaming), selected = gaming,
-                                    icon = Icons.Rounded.SportsEsports, onClick = { onGaming(!gaming) }
-                                )
-                            }
+                            if (atlas) AtlasAutoBar(mode, country, gaming, aiOnly) { options = true }
                             ServerCapsule(
                                 server = selected,
                                 livePing = livePing,
@@ -812,7 +812,7 @@ private fun ServerIdentity(server: ServerEntity?, presentation: ServerPresentati
  * chips under the mode selector, all of them first; scrolls sideways when long.
  */
 @Composable
-private fun SubscriptionLimitRow(
+internal fun SubscriptionLimitRow(
     subscriptions: List<SubscriptionEntity>,
     chosen: Long,
     onChoose: (Long) -> Unit

@@ -54,6 +54,7 @@ class AppPreferences(private val context: Context) {
         val followNetwork = booleanPreferencesKey("follow_network")
         val autoRecheck = booleanPreferencesKey("auto_recheck")
         val gaming = booleanPreferencesKey("gaming_mode")
+        val aiOnly = booleanPreferencesKey("auto_ai_only")
         val classic = booleanPreferencesKey("classic_layout")
         val hideBalancers = booleanPreferencesKey("hide_balancers")
         val simpleMode = booleanPreferencesKey("simple_mode")
@@ -206,11 +207,24 @@ class AppPreferences(private val context: Context) {
     /** Clash url-test style: re-measure the group in the background while connected. */
     val autoRecheck: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoRecheck] ?: true }
     val gaming: Flow<Boolean> = context.dataStore.data.map { it[Keys.gaming] ?: false }
+    val aiOnly = context.dataStore.data.map { it[Keys.aiOnly] ?: false }
+
+    suspend fun setAutoOptions(mode: ConnectMode, subscription: Long, gaming: Boolean, aiOnly: Boolean) {
+        require(mode != ConnectMode.MANUAL)
+        context.dataStore.edit {
+            it[Keys.connectMode] = mode.name
+            it[Keys.autoSubscription] = subscription
+            it[Keys.gaming] = gaming
+            it[Keys.aiOnly] = aiOnly
+            it.remove(Keys.autoCountry)
+        }
+    }
     val classic = context.dataStore.data.map { it[Keys.classic] ?: false }
     suspend fun setClassic(value: Boolean) {
         context.dataStore.edit {
             it[Keys.classic] = value
             if (value) it.remove(Keys.autoCountry)
+            if (value) it.remove(Keys.aiOnly)
         }
     }
 
@@ -236,6 +250,7 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit {
             it[Keys.simpleMode] = enabled
             if (enabled) it.remove(Keys.autoCountry)
+            if (enabled) it.remove(Keys.aiOnly)
         }
     }
 
@@ -253,6 +268,7 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit {
             it[Keys.connectMode] = mode.name
             if (mode == ConnectMode.MANUAL) it.remove(Keys.autoCountry)
+            if (mode == ConnectMode.MANUAL) it.remove(Keys.aiOnly)
         }
     }
 

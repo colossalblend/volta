@@ -32,6 +32,7 @@ import com.ars3nb.volta.core.routing.RoutingNames
 import com.ars3nb.volta.core.routing.RoutingResolver
 import com.ars3nb.volta.core.server.ServerClassifier
 import com.ars3nb.volta.core.server.Countries
+import com.ars3nb.volta.core.server.ServerNames
 import com.ars3nb.volta.core.vpn.CertPins
 import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.ars3nb.volta.core.vpn.DeviceState
@@ -249,10 +250,11 @@ class VoltaRepository(private val context: Context) {
     }.distinctUntilChanged()
 
     /** A missing group must never widen a user-specified subscription. */
-    private data class Policy(val mode: ConnectMode, val limit: Long?, val simple: Boolean, val country: String) {
+    private data class Policy(val mode: ConnectMode, val limit: Long?, val simple: Boolean, val country: String, val aiOnly: Boolean) {
         fun allows(server: ServerEntity, scope: BalancerScope? = mode.scope): Boolean =
             ServerClassifier.isAutoCandidate(server) && (limit == null || server.subscriptionId == limit) &&
                 (country.isEmpty() || Countries.of(server.remark).code == country) &&
+                (!aiOnly || ServerNames.display(server).ai) &&
                 when (scope) {
                     BalancerScope.NORMAL -> server.role == ServerRole.NORMAL
                     BalancerScope.BYPASS -> server.role == ServerRole.BYPASS_WHITELIST
@@ -264,12 +266,15 @@ class VoltaRepository(private val context: Context) {
         val simple = prefs.simpleMode.first()
         val mode = if (simple) ConnectMode.AUTO_HOME_LTE else prefs.connectMode.first()
         val country = if (simple || mode == ConnectMode.MANUAL) "" else prefs.autoCountry.first()
-        return Policy(mode, autoLimit(mode), simple, country)
+        return Policy(mode, autoLimit(mode), simple, country, !simple && mode != ConnectMode.MANUAL && prefs.aiOnly.first())
     }
 
     val autoBySubscription = prefs.autoBySubscription
     val autoSubscription = prefs.autoSubscription
     val autoCountry = prefs.autoCountry
+    val aiOnly = prefs.aiOnly
+    suspend fun setAutoOptions(mode: ConnectMode, subscription: Long, gaming: Boolean, aiOnly: Boolean) =
+        changeSelection { prefs.setAutoOptions(mode, subscription, gaming, aiOnly) }
     suspend fun setAutoCountry(code: String, mode: ConnectMode) = changeSelection { prefs.setAutoCountry(code, mode) }
 
     suspend fun setAutoBySubscription(v: Boolean) = changeSelection { prefs.setAutoBySubscription(v) }
@@ -1746,7 +1751,9 @@ class VoltaRepository(private val context: Context) {
         val live = attempt.selected?.takeIf { isConnected() && it.id == liveServerId.value && attempt.policy.allows(it, scope) }
         if (live != null) {
             publish(attempt.stamp) { onPhase(AutoBalancer.Phase.PROBING_NETWORK) }
-            return checkLive(attempt, live, fresh = true)
+            val result = checkLive(attempt, live, fresh = true)
+            if (prefs.gaming.first() && result?.selected?.id == live.id) scheduleRefine(attempt.stamp, live.id)
+            return result
         }
         val result = measure(attempt, scope, quick = true, instant = !fresh, startupPool = allowed,
             reuseNetworkMs = if (fresh) 0 else CONNECT_MEMO_TTL_MS, onPhase = onPhase)

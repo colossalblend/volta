@@ -92,6 +92,16 @@ class HomeMotionTest {
         assertEquals(1, taps)
     }
 
+    @Test fun atlasAutoOpensOptionsWithoutOpeningCountrySearch() {
+        val node = ServerEntity(id = 1, remark = "Italy (AI)", address = "test.invalid", port = 443)
+        home(VoltaUiState(selectedServer = node, servers = listOf(node)), atlas = true)
+        compose.onNodeWithText(compose.activity.getString(R.string.home_mode_auto_home_lte)).performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_search_hint)).assertDoesNotExist()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_filter_gaming)).performClick().assertIsSelected()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_filter_ai)).performClick().assertIsSelected()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_filter_gaming)).assertIsSelected()
+    }
+
     @Test fun atlasOpensServerPickerFromTheCurrentServer() {
         val node = ServerEntity(id = 1, remark = "Italy", address = "test.invalid", port = 443)
         home(VoltaUiState(selectedServer = node, servers = listOf(node)), atlas = true)

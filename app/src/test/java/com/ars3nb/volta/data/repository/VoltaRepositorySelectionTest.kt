@@ -24,6 +24,17 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = Application::class)
 class VoltaRepositorySelectionTest {
+    @Test fun gamingAndAiCanBeCombinedWithoutEscapingAiOnFailure(): Unit = runBlocking {
+        val first = dao.insert(home.copy(remark = "Germany (AI)", isSelected = true))
+        dao.insert(home.copy(remark = "Germany", address = "192.0.2.4", ewmaMs = 1))
+        repo.setAutoOptions(ConnectMode.AUTO_HOME_LTE, 0L, true, true)
+        assertEquals(true, repo.gaming.first())
+        assertEquals(true, repo.aiOnly.first())
+        repo.deleteServer(first)
+        assertNull(dao.getSelected())
+        repo.setAutoOptions(ConnectMode.AUTO_HOME_LTE, 0L, false, false)
+        assertEquals(false, repo.aiOnly.first())
+    }
     @Test fun replacementStaysInCountryUntilAutoIsRestored(): Unit = runBlocking {
         val first = dao.insert(home.copy(remark = "🇦🇱 Albania", isSelected = true))
         val second = dao.insert(home.copy(remark = "🇦🇱 Албания", address = "192.0.2.3"))

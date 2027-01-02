@@ -260,6 +260,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     val gaming = repo.gaming.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val classic = repo.classic.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val autoCountry = repo.autoCountry.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    val aiOnly = repo.aiOnly.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     fun setClassic(value: Boolean) = viewModelScope.launch { repo.setClassic(value) }
     val measuredDecision = repo.lastDecision
     fun setGaming(enabled: Boolean) = viewModelScope.launch { repo.setGaming(enabled) }
@@ -653,6 +654,15 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     /** Picking a mode while connected moves the tunnel to that group right away. */
     fun setConnectMode(mode: ConnectMode) {
         selectMode(mode, link = false)
+    }
+
+    fun applyAutoOptions(mode: ConnectMode, subscription: Long, gaming: Boolean, ai: Boolean) {
+        cancelPending()
+        work.start(mode, ConnectPhase.IDLE) {
+            selectLock.withLock { repo.setAutoOptions(mode, subscription, gaming, ai) }
+            currentCoroutineContext().ensureActive()
+            if (repo.isConnected()) pick()
+        }
     }
 
     fun selectCountry(code: String, mode: ConnectMode) {

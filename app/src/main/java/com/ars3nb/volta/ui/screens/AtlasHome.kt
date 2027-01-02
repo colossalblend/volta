@@ -4,6 +4,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.ars3nb.volta.core.server.ServerNames
+import com.ars3nb.volta.core.balancer.SubscriptionScope
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Autorenew
@@ -52,7 +60,7 @@ import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.VpnConnectionState
 import com.ars3nb.volta.ui.ConnectPhase
 import com.ars3nb.volta.ui.VoltaUiState
-import com.ars3nb.volta.ui.components.ModeSelector
+import com.ars3nb.volta.ui.components.ThreeGroupSelector
 import com.ars3nb.volta.ui.components.ServerRow
 import com.ars3nb.volta.ui.components.shownSubscriptionName
 import com.ars3nb.volta.ui.theme.rememberReducedMotion
@@ -202,25 +210,101 @@ private fun SelectionMark() {
         Modifier.padding(horizontal = 8.dp).size(22.dp), tint = MaterialTheme.colorScheme.primary)
 }
 
+@Composable
+internal fun AtlasAutoBar(mode: ConnectMode, country: String, gaming: Boolean, ai: Boolean, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val auto = mode != ConnectMode.MANUAL
+    Surface(onClick = open, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+        color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Rounded.Autorenew, null)
+            Text(if (auto) atlasModeLabel(mode) else stringResource(R.string.shortcut_auto),
+                Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            if (country.isNotEmpty()) Text(Countries.byCode(country).flag)
+            if (auto && gaming) Icon(Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming))
+            if (auto && ai) Text("AI", style = MaterialTheme.typography.labelLarge)
+            Icon(Icons.Rounded.Tune, null, Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun AutoOption(modifier: Modifier, icon: ImageVector, label: String, enabled: Boolean, toggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = toggle, modifier = modifier.semantics { selected = enabled }, shape = RoundedCornerShape(20.dp),
+        color = if (enabled) colors.primary else colors.surfaceVariant,
+        contentColor = if (enabled) colors.onPrimary else colors.onSurfaceVariant) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Icon(icon, null)
+                if (enabled) Icon(Icons.Rounded.CheckCircle, null, Modifier.size(20.dp))
+            }
+            Text(label, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AtlasAutoOptions(state: VoltaUiState, mode: ConnectMode, showLimit: Boolean, limit: Long?,
+    gaming: Boolean, aiOnly: Boolean, onDismiss: () -> Unit, onApply: (ConnectMode, Long, Boolean, Boolean) -> Unit) {
+    var pending by remember { mutableStateOf(mode) }
+    var sub by remember(limit) { mutableStateOf(limit ?: 0L) }
+    var games by remember { mutableStateOf(gaming) }
+    var ai by remember { mutableStateOf(aiOnly) }
+    val (home, lte) = remember(state.servers, sub, ai) {
+        val nodes = SubscriptionScope.pool(state.servers, sub.takeIf { it > 0 }, null)
+            .filter { !ai || ServerNames.display(it).ai }
+        nodes.count { it.role == ServerRole.NORMAL } to nodes.count { it.role == ServerRole.BYPASS_WHITELIST }
+    }
+    val count = when (pending) {
+        ConnectMode.AUTO_HOME -> home
+        ConnectMode.AUTO_LTE -> lte
+        else -> home + lte
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column {
+                Text(stringResource(R.string.shortcut_auto), style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.servers_auto_any_country), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            ThreeGroupSelector(pending, home, lte, home + lte, onSelect = { pending = it })
+            if (showLimit) SubscriptionLimitRow(state.subscriptions, sub) { sub = it }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AutoOption(Modifier.weight(1f), Icons.Rounded.SportsEsports, stringResource(R.string.servers_filter_gaming), games) { games = !games }
+                AutoOption(Modifier.weight(1f), Icons.Rounded.AutoAwesome, stringResource(R.string.servers_filter_ai), ai) { ai = !ai }
+            }
+            if (count == 0) Text(stringResource(R.string.home_err_no_servers_available), color = MaterialTheme.colorScheme.error)
+            Button(onClick = { onApply(pending, sub, games, ai) }, enabled = count > 0,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                Text(stringResource(R.string.routing_apply) + "  ·  " + serversCount(count))
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AtlasPicker(
-    state: VoltaUiState, mode: ConnectMode, home: Int, lte: Int, hideBalancers: Boolean,
+    state: VoltaUiState, mode: ConnectMode, aiOnly: Boolean, hideBalancers: Boolean,
     limit: Long?, country: String, onCountry: (String, ConnectMode) -> Unit,
-    onDismiss: () -> Unit, onAll: () -> Unit, onMode: (ConnectMode) -> Unit,
-    onServer: (Long) -> Unit, onLteMissing: () -> Unit, subscriptions: @Composable () -> Unit
+    onDismiss: () -> Unit, onAll: () -> Unit, onServer: (Long) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var pending by remember(mode) { mutableStateOf(mode) }
     var chosen by remember(limit) { mutableStateOf<Long?>(null) }
     var expanded by remember(limit, query) { mutableStateOf<String?>(null) }
-    val group = if (pending == ConnectMode.MANUAL) ConnectMode.AUTO_HOME_LTE else pending
+    val group = if (mode == ConnectMode.MANUAL) ConnectMode.AUTO_HOME_LTE else mode
     val resources = LocalContext.current.resources
     val locale = LocalConfiguration.current.locales[0]
-    val countries = remember(state.servers, hideBalancers, limit, group, locale) {
+    val countries = remember(state.servers, hideBalancers, limit, group, locale, aiOnly) {
         val collator = Collator.getInstance(locale)
         state.servers.filter {
             (limit == null || it.subscriptionId == limit) && (!hideBalancers || it.role != ServerRole.AUTO) &&
+                (!aiOnly || ServerNames.display(it).ai) &&
                 when (group) {
                     ConnectMode.AUTO_HOME -> it.role == ServerRole.NORMAL
                     ConnectMode.AUTO_LTE -> it.role == ServerRole.BYPASS_WHITELIST
@@ -249,11 +333,6 @@ internal fun AtlasPicker(
         Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(horizontal = 16.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    ModeSelector(pending, home, lte, home + lte,
-                        onSelect = { pending = it; chosen = null }, onLteMissing = onLteMissing)
-                    subscriptions()
-                }
                 item {
                     OutlinedTextField(query, { query = it; chosen = null },
                         Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape,
@@ -322,11 +401,10 @@ internal fun AtlasPicker(
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onAll) { Text(stringResource(R.string.home_tab_servers)) }
-                val changed = candidate != null || pending != mode && pending != ConnectMode.MANUAL
+                val changed = candidate != null
                 Button(modifier = Modifier.weight(1f), onClick = {
                     when {
                         candidate != null -> onServer(candidate)
-                        changed -> onMode(pending)
                         else -> onDismiss()
                     }
                 }) { Text(stringResource(if (changed) R.string.routing_save else R.string.routing_close)) }

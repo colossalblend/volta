@@ -116,7 +116,7 @@ fun ModeSelector(
 }
 
 @Composable
-private fun ThreeGroupSelector(
+internal fun ThreeGroupSelector(
     mode: ConnectMode,
     homeCount: Int,
     lteCount: Int,
