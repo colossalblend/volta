@@ -6,6 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.semantics.selected
 import com.ars3nb.volta.data.model.ServerEntity
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalConfiguration
@@ -256,10 +259,29 @@ internal fun AtlasPicker(
                         Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape,
                         placeholder = { Text(stringResource(R.string.servers_search_hint)) })
                 }
-                if (query.isBlank()) item {
-                    TextButton(onClick = { onCountry("", group) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.shortcut_auto))
-                        if (country.isEmpty() && mode != ConnectMode.MANUAL) SelectionMark()
+                if (query.isBlank()) item(key = "auto-country") {
+                    val active = country.isEmpty() && mode != ConnectMode.MANUAL && candidate == null
+                    val colors = MaterialTheme.colorScheme
+                    Surface(
+                        onClick = { onCountry("", group) },
+                        modifier = Modifier.fillMaxWidth().semantics { selected = active },
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (active) colors.primaryContainer else colors.surfaceVariant,
+                        contentColor = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                        border = androidx.compose.foundation.BorderStroke(1.dp,
+                            if (active) colors.primary else colors.outlineVariant)
+                    ) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Rounded.Autorenew, null, Modifier.size(40.dp)
+                                .background(colors.primary, CircleShape).padding(8.dp), tint = colors.onPrimary)
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.shortcut_auto), style = MaterialTheme.typography.titleMedium)
+                                Text(stringResource(R.string.servers_auto_any_country), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (active) SelectionMark() else Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                        }
                     }
                 }
                 if (rows.isEmpty()) item { Text(stringResource(R.string.servers_nothing_found_text)) }

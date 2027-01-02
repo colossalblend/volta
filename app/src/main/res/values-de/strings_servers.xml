@@ -167,4 +167,5 @@
     <string name="servers_check_running">Prüfe…</string>
     <string name="servers_pick_why_remembered">„%1$s“ lief zuletzt in diesem Netz und antwortet in %2$d ms</string>
     <string name="servers_pick_why_race">„%1$s“ hat als Erster von %2$d geantwortet, in %3$d ms</string>
+    <string name="servers_auto_any_country">Bester Server aus allen Ländern</string>
 </resources>

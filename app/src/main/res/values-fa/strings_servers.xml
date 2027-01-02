@@ -167,4 +167,5 @@
     <string name="servers_check_running">در حال بررسی…</string>
     <string name="servers_pick_why_remembered">«%1$s» دفعهٔ قبل در این شبکه کار کرد و در %2$d ms پاسخ می‌دهد</string>
     <string name="servers_pick_why_race">«%1$s» از میان %2$d سرور اول پاسخ داد، در %3$d ms</string>
+    <string name="servers_auto_any_country">بهترین سرور از میان همه کشورها</string>
 </resources>

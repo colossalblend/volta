@@ -167,4 +167,5 @@
     <string name="servers_check_running">Checking…</string>
     <string name="servers_pick_why_remembered">“%1$s” worked on this network last time and answers in %2$d ms</string>
     <string name="servers_pick_why_race">“%1$s” answered first of %2$d, in %3$d ms</string>
+    <string name="servers_auto_any_country">Best server across all countries</string>
 </resources>

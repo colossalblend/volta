@@ -171,4 +171,5 @@
     <string name="servers_check_running">Проверяем…</string>
     <string name="servers_pick_why_remembered">«%1$s» работал в этой сети в прошлый раз и отвечает за %2$d мс</string>
     <string name="servers_pick_why_race">«%1$s» ответил первым из %2$d, за %3$d мс</string>
+    <string name="servers_auto_any_country">Лучший сервер без привязки к стране</string>
 </resources>

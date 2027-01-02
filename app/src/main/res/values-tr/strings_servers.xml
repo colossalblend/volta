@@ -167,4 +167,5 @@
     <string name="servers_check_running">Kontrol ediliyor…</string>
     <string name="servers_pick_why_remembered">“%1$s” geçen sefer bu ağda çalıştı ve %2$d ms içinde yanıt veriyor</string>
     <string name="servers_pick_why_race">“%1$s” %2$d sunucu arasında ilk yanıt veren oldu, %3$d ms</string>
+    <string name="servers_auto_any_country">Tüm ülkeler arasındaki en iyi sunucu</string>
 </resources>

@@ -175,4 +175,5 @@
     <string name="servers_check_running">جارٍ الفحص…</string>
     <string name="servers_pick_why_remembered">عمل «%1$s» على هذه الشبكة في المرة السابقة ويستجيب خلال %2$d ms</string>
     <string name="servers_pick_why_race">استجاب «%1$s» أولًا من بين %2$d، خلال %3$d ms</string>
+    <string name="servers_auto_any_country">أفضل خادم من جميع البلدان</string>
 </resources>

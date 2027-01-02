@@ -167,4 +167,5 @@
     <string name="servers_check_running">Tekshirilmoqda…</string>
     <string name="servers_pick_why_remembered">«%1$s» o‘tgan safar shu tarmoqda ishlagan, javobi %2$d ms</string>
     <string name="servers_pick_why_race">«%1$s» %2$d ta server ichida birinchi javob berdi, %3$d ms</string>
+    <string name="servers_auto_any_country">Barcha mamlakatlar ichidagi eng yaxshi server</string>
 </resources>

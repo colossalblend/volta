@@ -11,6 +11,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsSelected
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ars3nb.volta.R
 import com.ars3nb.volta.core.openflux.OpenFluxRunner
@@ -95,6 +97,8 @@ class HomeMotionTest {
         home(VoltaUiState(selectedServer = node, servers = listOf(node)), atlas = true)
         compose.onNodeWithText("Italy").performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.servers_search_hint), useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_auto_any_country))
+            .assertHasClickAction().assertIsSelected()
         val expand = compose.activity.getString(R.string.servers_expand)
         compose.onNodeWithContentDescription(expand).performClick()
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.servers_collapse)).assertExists()
