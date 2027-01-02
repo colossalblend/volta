@@ -512,9 +512,7 @@ fun SubscriptionCard(
             Column(Modifier.weight(1f)) {
                 Text(
                     shownSubscriptionName(sub),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    style = MaterialTheme.typography.titleMedium
                 )
                 Text(
                     updatedLabel(sub.lastUpdated),
@@ -605,8 +603,7 @@ fun SubscriptionCard(
                     sub.announce,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.weight(1f)
                 )
             }
         }

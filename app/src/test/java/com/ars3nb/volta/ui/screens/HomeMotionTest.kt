@@ -3,6 +3,9 @@ package com.ars3nb.volta.ui.screens
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import com.ars3nb.volta.ui.navigation.AtlasNotice
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +14,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import com.ars3nb.volta.ui.components.SubscriptionCard
+import com.ars3nb.volta.data.model.SubscriptionEntity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsSelected
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -42,6 +50,40 @@ class HomeMotionTest {
         assertEquals(listOf(37L, 320L, null), groups.sortedBy { pickerLatency(it) ?: Long.MAX_VALUE }.map(::pickerLatency))
     }
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun switchNoticeCanBeDismissedWithoutInterruptingTheScreen() {
+        val host = SnackbarHostState()
+        compose.setContent {
+            VoltaTheme {
+                AtlasNotice(host, switching = true)
+                LaunchedEffect(host) { host.showSnackbar("Sweden №2") }
+            }
+        }
+        compose.onNodeWithText("Sweden №2").assertExists()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.routing_close)).performClick()
+        compose.runOnIdle { assertEquals(null, host.currentSnackbarData) }
+    }
+
+    @Test fun subscriptionShowsEveryAnnouncementLine() {
+        val note = "One\nTwo\nThree\nFour\nFive"
+        compose.setContent {
+            VoltaTheme {
+                SubscriptionCard(SubscriptionEntity(name = "Demo", url = "https://test.invalid", announce = note),
+                    0, 0, 0, "", false, {}, {})
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(note, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(5, layouts.single().lineCount)
+        assertEquals(false, layouts.single().hasVisualOverflow)
+    }
+
+    @Test fun globeHasSwedishLandAndNoInventedUnknownRegion() {
+        val earth = Earth(compose.activity.resources)
+        assertEquals(true, earth.region("SE").size > 30)
+        assertEquals(0, earth.region("ZZ").size)
+    }
 
     @Test
     fun enablingLiteDuringARollReplacesTheDigitsWithOneReading() {

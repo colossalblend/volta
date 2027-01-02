@@ -423,12 +423,14 @@ fun HomeContent(
                             )
                         }
                         gemini?.invoke()
+                        val still = rememberReducedMotion()
                         AnimatedVisibility(
                             visible = state.error != null && !state.isConnected && !working,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+                            enter = if (still) EnterTransition.None else fadeIn() + slideInVertically { it / 3 },
+                            exit = if (still) ExitTransition.None else fadeOut() + shrinkVertically()
                         ) {
-                            Text(
+                            if (atlas) AtlasError(state.error?.asString().orEmpty(), discEnabled, onToggle)
+                            else Text(
                                 state.error?.asString().orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = VoltaTheme.palette.poor,

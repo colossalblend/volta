@@ -77,6 +77,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.SyncAlt
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.Animatable
+import com.ars3nb.volta.core.locale.UiText
+import com.ars3nb.volta.core.server.ServerNames
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -150,7 +161,11 @@ fun VoltaAppRoot(vm: VoltaViewModel = viewModel()) {
     // Read in this screen's language when it is shown, not when it was made.
     LaunchedEffect(message) {
         message?.let {
-            snackbar.showSnackbar(it.resolve(context))
+            val notice = if (!tv && simple == false && !vm.classic.value && it is UiText.Res &&
+                it.id == R.string.home_switch_moved) {
+                it.copy(args = it.args.map { name -> if (name is String) ServerNames.display(name).title else name })
+            } else it
+            snackbar.showSnackbar(notice.resolve(context))
             vm.clearMessage()
         }
     }
@@ -212,7 +227,7 @@ private fun FullApp(
         Scaffold(
             // Each screen handles the status bar itself (the home screen draws under it).
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbar) },
+            snackbarHost = { if (classic) SnackbarHost(snackbar) },
             bottomBar = {
                 if (showBottomBar) {
                     if (!classic) {
@@ -221,7 +236,14 @@ private fun FullApp(
                 }
             }
         ) { padding ->
-            VoltaNavHost(vm, nav, Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding))
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                VoltaNavHost(vm, nav, Modifier.fillMaxSize())
+                if (!classic) {
+                    val message by vm.collectMessage()
+                    AtlasNotice(snackbar, (message as? UiText.Res)?.id == R.string.home_switch_moved,
+                        Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp))
+                }
+            }
         }
     }
 }
@@ -257,6 +279,35 @@ private fun TvApp(
                 contentAlignment = Alignment.TopCenter
             ) {
                 VoltaNavHost(vm, nav, Modifier.widthIn(max = TV_CONTENT_WIDTH).fillMaxSize())
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AtlasNotice(host: SnackbarHostState, switching: Boolean, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val still = rememberReducedMotion()
+    SnackbarHost(host, modifier) { data ->
+        val entry = remember(data) { Animatable(if (still) 1f else 0f) }
+        LaunchedEffect(data, still) {
+            if (still) entry.snapTo(1f) else entry.animateTo(1f, tween(280))
+        }
+        Surface(modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().graphicsLayer {
+            translationY = (entry.value - 1f) * size.height * .45f
+            alpha = entry.value
+        }, shape = RoundedCornerShape(24.dp), color = colors.surface, shadowElevation = 8.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary.copy(alpha = .32f))) {
+            Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (switching) Icons.Rounded.SyncAlt else Icons.Rounded.Info, null,
+                    Modifier.size(36.dp).background(colors.primaryContainer, CircleShape).padding(8.dp),
+                    tint = colors.onPrimaryContainer)
+                Text(data.visuals.message, Modifier.weight(1f).padding(start = 12.dp).heightIn(max = 160.dp)
+                    .verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium)
+                IconButton(onClick = data::dismiss) {
+                    Icon(Icons.Rounded.Close, stringResource(R.string.routing_close), Modifier.size(20.dp))
+                }
             }
         }
     }

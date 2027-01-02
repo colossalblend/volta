@@ -1,6 +1,8 @@
 package com.ars3nb.volta.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -9,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.ars3nb.volta.core.server.ServerNames
 import com.ars3nb.volta.core.balancer.SubscriptionScope
@@ -74,15 +77,32 @@ internal fun atlasModeLabel(mode: ConnectMode) = stringResource(when (mode) {
 })
 
 // Natural Earth (public domain): 1:110m land samples in centidegrees, 1:10m country labels.
-private class Earth(resources: android.content.res.Resources) {
+internal class Earth(resources: android.content.res.Resources) {
     val labels = resources.openRawResource(R.raw.atlas_labels).bufferedReader().useLines { lines ->
         lines.associate { line ->
             val (code, lat, lon) = line.split(' ')
             code to Offset(lon.toFloat(), lat.toFloat())
         }
     }
-    val points = resources.openRawResource(R.raw.atlas_land).use { stream ->
+    val points = resources.openRawResource(R.raw.atlas_land).use { coordinates(java.nio.ByteBuffer.wrap(it.readBytes())) }
+    // Natural Earth 1:10m regional samples: ISO code, point count, signed lat/lon pairs.
+    private val regions = resources.openRawResource(R.raw.atlas_regions).use { stream ->
         val data = java.nio.ByteBuffer.wrap(stream.readBytes())
+        buildMap<String, java.nio.ByteBuffer> {
+            while (data.hasRemaining()) {
+                val code = "${data.get().toInt().toChar()}${data.get().toInt().toChar()}"
+                val length = (data.short.toInt() and 0xffff) * 4
+                val slice = data.slice()
+                slice.limit(length)
+                put(code, slice)
+                data.position(data.position() + length)
+            }
+        }
+    }
+
+    fun region(code: String): FloatArray = regions[code]?.let { coordinates(it.duplicate()) } ?: FloatArray(0)
+
+    private fun coordinates(data: java.nio.ByteBuffer): FloatArray {
         val xyz = FloatArray(data.remaining() / 4 * 3)
         for (i in xyz.indices step 3) {
             val lat = Math.toRadians(data.short / 100.0)
@@ -91,7 +111,7 @@ private class Earth(resources: android.content.res.Resources) {
             xyz[i + 1] = (cos(lat) * sin(lon)).toFloat()
             xyz[i + 2] = sin(lat).toFloat()
         }
-        xyz
+        return xyz
     }
 }
 
@@ -100,9 +120,10 @@ internal fun AtlasGlobe(connected: Boolean, remark: String?, working: Boolean) {
     val resources = LocalContext.current.resources
     val earth by produceState<Earth?>(null, resources) { value = withContext(Dispatchers.IO) { Earth(resources) } }
     val model = earth ?: return
-    val target = remember(connected, remark, model) {
-        if (connected && remark != null) model.labels[Countries.of(remark).code] else null
-    }
+    val code = remember(connected, remark) { if (connected && remark != null) Countries.of(remark).code else "" }
+    val target = model.labels[code]
+    val region = remember(model, code) { model.region(code) }
+    val highlighted = remember(region) { FloatArray(region.size / 3 * 2) }
     val xy = remember(model) { FloatArray(model.points.size / 3 * 2) }
     val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = android.graphics.Paint.Cap.ROUND
@@ -113,9 +134,13 @@ internal fun AtlasGlobe(connected: Boolean, remark: String?, working: Boolean) {
         working -> 1.32f
         else -> 1.12f
     }, if (still) snap() else tween(720), label = "globeZoom")
-    val longitude by animateFloatAsState(target?.let { it.x - 24f } ?: 22f, if (still) snap() else tween(720), label = "longitude")
+    val reveal = remember(code) { Animatable(if (still) 1f else 0f) }
+    LaunchedEffect(code, still) {
+        if (still) reveal.snapTo(1f) else if (target != null) reveal.animateTo(1f, tween(650, delayMillis = 340))
+    }
+    val longitude by animateFloatAsState(target?.let { it.x - 30f } ?: 22f, if (still) snap() else tween(720), label = "longitude")
     // Keep the destination above the central button, even for equatorial countries.
-    val latitude by animateFloatAsState(target?.let { it.y - 27f } ?: 47f,
+    val latitude by animateFloatAsState(target?.let { it.y - 37f } ?: 47f,
         if (still) snap() else tween(720), label = "latitude")
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -126,32 +151,66 @@ internal fun AtlasGlobe(connected: Boolean, remark: String?, working: Boolean) {
             val c = cos(lon); val s = sin(lon); val a = cos(lat); val b = sin(lat)
             drawCircle(Brush.radialGradient(listOf(Color.Transparent, colors.onBackground.copy(alpha = .09f)),
                 center, radius), radius)
-            val xyz = model.points
-            var count = 0
-            for (i in xyz.indices step 3) {
-                val front = c * xyz[i] + s * xyz[i + 1]
-                if (a * front + b * xyz[i + 2] <= 0f) continue
-                xy[count++] = center.x + radius * (c * xyz[i + 1] - s * xyz[i])
-                xy[count++] = center.y - radius * (a * xyz[i + 2] - b * front)
+            fun project(xyz: FloatArray, output: FloatArray): Int {
+                var count = 0
+                for (i in xyz.indices step 3) {
+                    val front = c * xyz[i] + s * xyz[i + 1]
+                    if (a * front + b * xyz[i + 2] <= 0f) continue
+                    output[count++] = center.x + radius * (c * xyz[i + 1] - s * xyz[i])
+                    output[count++] = center.y - radius * (a * xyz[i + 2] - b * front)
+                }
+                return count
             }
+            val count = project(model.points, xy)
             paint.color = colors.onBackground.copy(alpha = if (connected) .42f else .24f).toArgb()
             paint.strokeWidth = radius * .012f
             drawIntoCanvas { it.nativeCanvas.drawPoints(xy, 0, count, paint) }
             if (target != null) {
+                val progress = reveal.value
+                val accent = colors.primary
+                val visible = project(region, highlighted)
+                if (visible > 0) drawIntoCanvas {
+                    paint.color = accent.copy(alpha = .8f * progress).toArgb()
+                    paint.strokeWidth = radius * .008f
+                    it.nativeCanvas.drawPoints(highlighted, 0, visible, paint)
+                }
                 val y = Math.toRadians(target.y.toDouble()).toFloat()
                 val delta = Math.toRadians(target.x.toDouble()).toFloat() - lon
                 val front = cos(y) * cos(delta)
                 if (a * front + b * sin(y) > 0f) {
                     val pin = center + Offset(cos(y) * sin(delta), b * front - a * sin(y)) * radius
-                    drawCircle(Color(0x554394FF), 19.dp.toPx(), pin)
-                    drawCircle(Color.White, 9.dp.toPx(), pin)
-                    drawCircle(Color(0xFF167AFF), 6.dp.toPx(), pin)
+                    val halo = 32.dp.toPx()
+                    drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = .48f * progress),
+                        accent.copy(alpha = 0f)), pin, halo), halo, pin)
+                    drawCircle(accent.copy(alpha = .85f - .28f * progress), (10 + 5 * progress).dp.toPx(),
+                        pin, style = Stroke(1.dp.toPx()))
+                    drawCircle(colors.onPrimary, 9.dp.toPx(), pin)
+                    drawCircle(accent, 7.dp.toPx(), pin)
+                    drawCircle(colors.onPrimary, 3.dp.toPx(), pin)
                 }
             }
         }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
             0f to colors.background, .3f to Color.Transparent, .63f to Color.Transparent, 1f to colors.background
         )))
+    }
+}
+
+@Composable
+internal fun AtlasError(message: String, canRetry: Boolean, retry: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(24.dp),
+        color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, colors.error.copy(alpha = .45f))) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Rounded.ErrorOutline, null, tint = colors.error)
+                Text(stringResource(R.string.home_state_failed), style = MaterialTheme.typography.titleMedium)
+            }
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            if (canRetry) FilledTonalButton(onClick = retry, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.action_connect))
+            }
+        }
     }
 }
 
