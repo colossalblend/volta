@@ -42,3 +42,28 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+
+  ota:
+    name: Publish Android beta OTA
+    needs: android
+    if: github.repository == 'colossalblend/volta' && github.ref == 'refs/heads/work/volta-ping'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: volta-android-ota-apk-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v5
+        with:
+          name: recovery-android-${{ github.sha }}
+          path: ${{ runner.temp }}/tested
+      - name: Verify and publish only to apk-main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/publish_android_beta.py
