@@ -399,6 +399,14 @@ class ConfigBuilderTest {
     }
 
     @Test
+    fun startupDoesNotNeedTheOldUpdaterPort() {
+        val config = root(ConfigBuilder.build(vless(), null))
+        val ports = config.getAsJsonArray("inbounds").map { it.asJsonObject.get("port").asInt }
+        assertEquals(setOf(10808, ConfigBuilder.EXIT_CHECK_PORT), ports.toSet())
+        assertFalse(10809 in ports)
+    }
+
+    @Test
     fun exitCheckPortAlwaysLeavesThroughTheExit() {
         // A profile that sends everything direct must not catch the exit-address lookup.
         val profile = RoutingProfileEntity(

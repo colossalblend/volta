@@ -18,7 +18,7 @@ import com.ars3nb.volta.R
 import com.ars3nb.volta.core.vpn.VoltaVpnService
 import com.ars3nb.volta.data.model.VpnConnectionState
 import com.ars3nb.volta.data.prefs.AppPreferences
-import com.ars3nb.volta.data.repository.VoltaRepository
+import com.ars3nb.volta.core.vpn.ConfigBuilder
 import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
@@ -116,7 +116,7 @@ class AppUpdater(private val context: Context, private val scope: CoroutineScope
     /** Through the running tunnel, for networks that let only a whitelist through. */
     private val tunnel: OkHttpClient by lazy {
         direct.newBuilder()
-            .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", VoltaRepository.LOCAL_HTTP_PORT)))
+            .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", ConfigBuilder.EXIT_CHECK_PORT)))
             .build()
     }
 

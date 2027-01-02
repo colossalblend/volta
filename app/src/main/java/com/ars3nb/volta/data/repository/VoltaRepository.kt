@@ -1183,6 +1183,7 @@ class VoltaRepository(private val context: Context) {
     private var networkMeasuredAt = -1L
     private var freshRequested = false
     private var pickJob: Deferred<AutoBalancer.Decision?>? = null
+    private var waitingForPath: Long? = null
     private var backgroundPick: Job? = null
     private var refineJob: Job? = null
     private var sweepJob: Job? = null
@@ -1342,6 +1343,12 @@ class VoltaRepository(private val context: Context) {
 
     /** Repeated taps during the same fresh request join the measurement already in flight. */
     fun forgetNetwork() = synchronized(gate) {
+        if (waitingForPath == revision && pickJob != null) {
+            // No measurement has started yet. The arriving path is what this pick needs.
+            generation++
+            clearNetwork()
+            return@synchronized
+        }
         if (!freshRequested) {
             invalidate(clearRoute = true)
             freshRequested = true
@@ -1386,7 +1393,8 @@ class VoltaRepository(private val context: Context) {
     private suspend fun measure(
         attempt: Attempt, scope: BalancerScope, quick: Boolean, instant: Boolean = false,
         exclude: Long? = null, reuseNetworkMs: Long = 0, onPhase: (AutoBalancer.Phase) -> Unit = {},
-        network: NetworkProbe.Outcome? = null, confirmedId: Long? = null
+        network: NetworkProbe.Outcome? = null, confirmedId: Long? = null,
+        starting: Boolean = false
     ): Measurement {
         val battery = prefs.batterySaver.first()
         val probe = NetworkProbe(battery)
@@ -1422,6 +1430,7 @@ class VoltaRepository(private val context: Context) {
             quick = quick,
             knownNetwork = if (exclude != null) outcome?.copy(regime = NetworkRegime.UNKNOWN) else outcome,
             instant = instant && exclude == null,
+            startingOnActivePath = starting && online() && !isConnected(),
             confirmedId = confirmedId
         )
         attempt.validate()
@@ -1601,9 +1610,18 @@ class VoltaRepository(private val context: Context) {
                 freshRequested = fresh
                 _autoPicking.value = true
                 val ticket = revision
+                waitingForPath = ticket
                 async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    // The default path can briefly disappear while Android removes the old VPN.
+                    withTimeoutOrNull(1_500L) {
+                        while (vpnState.value == VpnConnectionState.DISCONNECTING || !online()) delay(100)
+                    }
                     connectMutex.withLock {
                         currentCoroutineContext().ensureActive()
+                        synchronized(gate) {
+                            if (ticket != revision) throw CancellationException()
+                            waitingForPath = null
+                        }
                         val attempt = capture()
                         if (ticket != attempt.stamp.attempt) throw CancellationException()
                         connectWithModeLocked(attempt, fresh) { phase ->
@@ -1680,7 +1698,7 @@ class VoltaRepository(private val context: Context) {
             publish(attempt.stamp) { onPhase(AutoBalancer.Phase.PROBING_NETWORK) }
             return checkLive(attempt, live, fresh = true)
         }
-        val result = measure(attempt, scope, quick = true, instant = !fresh,
+        val result = measure(attempt, scope, quick = true, instant = !fresh, starting = true,
             reuseNetworkMs = if (fresh) 0 else CONNECT_MEMO_TTL_MS, onPhase = onPhase)
         val next = result.decision.selected ?: throw UiTextException(result.decision.reason, context)
         applyPick(attempt, result, connect = true)
@@ -1850,6 +1868,9 @@ class VoltaRepository(private val context: Context) {
 
     suspend fun onNetworkChanged() {
         synchronized(gate) {
+            // The immediate callback already revoked the old attempt. Keep a request
+            // started on the new path during the settle delay.
+            if (_autoPicking.value) return
             // NetworkWatcher already revoked the old path. A service health check can
             // finish on the new one before the watcher's settle delay expires.
             val verified = verifiedGemini.value?.takeIf { it == stamp() && freshRequested }
@@ -2012,9 +2033,6 @@ class VoltaRepository(private val context: Context) {
     fun isConnected(): Boolean = vpnState.value == VpnConnectionState.CONNECTED
 
     companion object {
-        /** Must match the port ConfigBuilder gives the http inbound. */
-        const val LOCAL_HTTP_PORT = 10809
-
         /** A connect trusts a network check this recent instead of probing again. */
         private const val CONNECT_MEMO_TTL_MS = 3 * 60_000L
 

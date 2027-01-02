@@ -91,8 +91,11 @@ abstract class GroupTileService(private val mode: ConnectMode) : TileService() {
             openApp()
             return
         }
-        if (repo.autoPicking.value) return
         val state = VoltaVpnService.state.value
+        if (repo.autoPicking.value) {
+            if (state == VpnConnectionState.CONNECTING) repo.disconnect() else repo.cancelPick()
+            return
+        }
         val running = state == VpnConnectionState.CONNECTED ||
             state == VpnConnectionState.CONNECTING
         if (!running) {

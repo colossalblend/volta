@@ -557,6 +557,10 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------- connection
 
     fun toggleConnect() {
+        if (repo.vpnState.value == VpnConnectionState.CONNECTING) {
+            disconnect()
+            return
+        }
         // A tap while the server is still being chosen stops the attempt.
         if (picking() || _needsVpnPermission.value) {
             cancelConnect()
@@ -603,7 +607,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun prepareConnect() {
         val internet = withContext(Dispatchers.IO) { InternetCheck.status(context) }
-        if (internet.blocksConnect) {
+        if (internet.blocksConnect && internet != InternetCheck.Status.NO_NETWORK) {
             _message.value = noInternetMessage(internet)
             return
         }
@@ -626,7 +630,8 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
             .flatMapLatest { connecting ->
                 if (connecting) InternetCheck.watch(getApplication()) else flowOf(InternetCheck.Status.OK)
             }
-            .collect { internet ->
+            .collectLatest { internet ->
+                if (internet == InternetCheck.Status.NO_NETWORK) delay(1_500)
                 if (internet.blocksConnect && _connectPhase.value != ConnectPhase.IDLE) {
                     cancelPending()
                     _message.value = noInternetMessage(internet)

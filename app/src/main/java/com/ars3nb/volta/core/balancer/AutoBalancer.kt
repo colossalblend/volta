@@ -37,6 +37,9 @@ class AutoBalancer(
 ) {
 
     companion object {
+        internal fun canMeasure(network: NetworkProbe.Outcome, startingOnActivePath: Boolean) =
+            network.hasAnyNetwork || (startingOnActivePath && !network.portalSuspected)
+
         /** A challenger must beat the current node by at least this much… */
         const val SWITCH_MARGIN_MS = 30L
 
@@ -321,7 +324,8 @@ class AutoBalancer(
          */
         instant: Boolean = true,
         /** Only a fresh application exchange on this path and attempt, never the remembered id. */
-        confirmedId: Long? = null
+        confirmedId: Long? = null,
+        startingOnActivePath: Boolean = false
     ): Decision {
         val eligible = poolFor(servers, scope)
         if (eligible.isEmpty()) {
@@ -339,7 +343,7 @@ class AutoBalancer(
         } else null
         val regime = network?.regime ?: NetworkRegime.UNKNOWN
         val probes = network?.probes.orEmpty()
-        if (network != null && !network.hasAnyNetwork) {
+        if (network != null && !canMeasure(network, quick && startingOnActivePath)) {
             // Pausing is not permission to dial a previous selection or mark nodes failed.
             return empty(scope, regime, current, text(R.string.servers_balancer_offline))
                 .copy(probes = probes, retryLater = true, network = network)

@@ -49,7 +49,7 @@ peer.update(address=host, port=19081)
 exit_config = {'inbounds': [{'listen': host, 'port': 19081, 'protocol': 'socks',
                 'settings': {'auth': 'password', 'accounts': peer['users']}}],
                'outbounds': [{'protocol': 'freedom'}]}
-with HTTPServer((host, 0), Target) as target, running('client.json', client) as process:
+with HTTPServer((host, 10809), Target) as occupied, HTTPServer((host, 0), Target) as target, running('client.json', client) as process:
     Thread(target=target.serve_forever, daemon=True).start()
     request = ['curl', '-s', '--max-time', '3', '--noproxy', '', '--socks5-hostname', host + ':10807',
                '-o', os.devnull, '-w', '%{http_code}', f'http://{host}:{target.server_port}/generate_204']
@@ -61,3 +61,12 @@ with HTTPServer((host, 0), Target) as target, running('client.json', client) as 
     if subprocess.run(request, capture_output=True, timeout=5).returncode == 0 or process.poll() is not None:
         raise SystemExit('Exit isolation failed or client stopped')
     print('Local exchange passed; stopping the upstream prevented the request')
+    process.terminate()
+    process.wait(timeout=5)
+    for attempt in range(3):
+        with running('restart.json', client) as restarted, running('exit.json', exit_config):
+            result = subprocess.run(request + ['--retry', '3', '--retry-connrefused', '--retry-all-errors'],
+                                    capture_output=True, timeout=25)
+            if restarted.poll() is not None or result.returncode or not result.stdout.endswith(b'204'):
+                raise SystemExit(f'Local restart {attempt + 1} failed with 10809 occupied')
+    print('Three restarts passed with port 10809 occupied')

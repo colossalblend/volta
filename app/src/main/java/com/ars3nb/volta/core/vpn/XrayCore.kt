@@ -224,16 +224,16 @@ class XrayCore(
             // Second argument is the TUN fd; 0 means "no tun inbound".
             // ponytail: the core can drive the TUN itself, which would retire
             // hev-socks5-tunnel — swap only with a device to test the data path on.
+            controller = instance
             instance.javaClass
                 .getMethod("startLoop", String::class.java, Int::class.javaPrimitiveType)
                 .invoke(instance, configJson, tunFd)
-
-            controller = instance
             Result.success(Unit)
         } catch (e: Throwable) {
             val cause = e.cause ?: e
             Log.e(TAG, "Failed to start core", cause)
-            controller = null
+            // A later inbound may fail after the controller opened earlier listeners.
+            stop()
             Result.failure(
                 IllegalStateException(cause.message?.takeIf { it.isNotBlank() }
                     ?: context.getString(R.string.home_core_not_started), cause)

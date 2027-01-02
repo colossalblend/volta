@@ -254,6 +254,7 @@ class VoltaVpnService : VpnService() {
 
         /** Outlives an instance: the cleanup after onDestroy runs here, off the main thread. */
         private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        @Volatile private var previousCleanup: Job? = null
     }
 
     /** Always-on VPN is set to Volta; [lockdown]: no internet at all without the VPN. */
@@ -557,7 +558,9 @@ class VoltaVpnService : VpnService() {
      */
     private fun enqueue(block: suspend () -> Unit): Job {
         pending.enter()
+        val predecessor = previousCleanup
         return scope.launch {
+            predecessor?.join()
             connectionMutex.withLock {
                 block()
                 // A failed job may have left stopping to the last job in the queue.
@@ -625,7 +628,16 @@ class VoltaVpnService : VpnService() {
     private class NodeStartException(message: String, cause: Throwable?) : Exception(message, cause)
 
     private fun startOnItsOwn(modeName: String? = null) {
-        if (_state.value == VpnConnectionState.DISCONNECTING) return
+        if (_state.value == VpnConnectionState.DISCONNECTING) {
+            enterForeground(serverLabel, connecting = true)
+            val seq = requestSeq
+            enqueue {
+                if (seq == requestSeq && _state.value == VpnConnectionState.DISCONNECTED) {
+                    startOnItsOwn(modeName)
+                }
+            }
+            return
+        }
         if (tunnelActive.get() || _state.value == VpnConnectionState.CONNECTING) {
             enterForeground(serverLabel, connecting = !tunnelActive.get())
             return
@@ -918,8 +930,7 @@ class VoltaVpnService : VpnService() {
 
             // The core comes up first. Raising the TUN before it would black-hole every
             // packet on the device while geodata is unpacked and the core boots.
-            val core = newCore().also { xray = it }
-            core.start(plan.configJson, tunFd = 0).getOrThrow()
+            startCore(attempt)
             currentCoroutineContext().ensureActive()
             if (!attempt.canStart()) return
 
@@ -1017,7 +1028,7 @@ class VoltaVpnService : VpnService() {
             if (helper != null) ProxyHelper.start(this, helper).getOrThrow() else ProxyHelper.stop()
             currentCoroutineContext().ensureActive()
             if (!attempt.canStart()) return
-            startSwappedCore(attempt)
+            startCore(attempt)
             currentCoroutineContext().ensureActive()
             if (!attempt.selected()) return
             if (!attempt.selectionValid()) {
@@ -1036,10 +1047,9 @@ class VoltaVpnService : VpnService() {
     }
 
     /**
-     * The core of a swap. The one before it has only just let go of the local ports, so
-     * a refusal gets one more try after a pause before the node is called a failure.
+     * A rapid off/on can encounter the same closing listeners as a server swap.
      */
-    private suspend fun startSwappedCore(attempt: Attempt) {
+    private suspend fun startCore(attempt: Attempt) {
         val configJson = attempt.plan.configJson
         val first = newCore().also { xray = it }
         val started = first.start(configJson, tunFd = 0)
@@ -1383,13 +1393,11 @@ class VoltaVpnService : VpnService() {
         // process or thread to finish): never on the main thread, where it would freeze
         // the app. Under the shared lock, after a connect that is still finishing, and
         // before the next instance's first connect.
-        cleanupScope.launch {
+        val predecessor = previousCleanup
+        previousCleanup = cleanupScope.launch {
+            predecessor?.join()
             connectionMutex.withLock {
-                // A connect that was past its last check when the scope went may have
-                // raised the tunnel after all: it is taken down, and said so.
-                val cameUp = tunnelActive.get()
                 cleanup()
-                if (cameUp) _state.value = VpnConnectionState.DISCONNECTED
             }
         }
         if (_state.value != VpnConnectionState.DISCONNECTED &&

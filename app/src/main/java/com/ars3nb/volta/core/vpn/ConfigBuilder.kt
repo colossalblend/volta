@@ -91,7 +91,6 @@ object ConfigBuilder {
         profile: RoutingProfileEntity?,
         providerRoutingJson: String = "",
         socksPort: Int = 10808,
-        httpPort: Int = 10809,
         batterySaver: Boolean = true,
         localDns: Boolean = true,
         enableStats: Boolean = true,
@@ -122,7 +121,7 @@ object ConfigBuilder {
             addProperty("access", "none")
         })
 
-        root.add("inbounds", buildInbounds(socksPort, httpPort, batterySaver))
+        root.add("inbounds", buildInbounds(socksPort, batterySaver))
 
         val pool = balancerPool
             .distinctBy { it.id }
@@ -266,7 +265,7 @@ object ConfigBuilder {
 
     // -------------------------------------------------------------- inbounds
 
-    private fun buildInbounds(socksPort: Int, httpPort: Int, batterySaver: Boolean): JsonArray {
+    private fun buildInbounds(socksPort: Int, batterySaver: Boolean): JsonArray {
         val arr = JsonArray()
         arr.add(JsonObject().apply {
             addProperty("tag", "socks")
@@ -299,15 +298,6 @@ object ConfigBuilder {
             add("settings", JsonObject().apply {
                 addProperty("udp", false)
                 addProperty("auth", "noauth")
-            })
-        })
-        arr.add(JsonObject().apply {
-            addProperty("tag", "http")
-            addProperty("port", httpPort)
-            addProperty("listen", "127.0.0.1")
-            addProperty("protocol", "http")
-            add("settings", JsonObject().apply {
-                addProperty("allowTransparent", false)
             })
         })
         return arr

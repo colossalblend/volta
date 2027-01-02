@@ -43,6 +43,14 @@ class AutoBalancerEligibilityTest {
     }
 
     @Test
+    fun blockedSitesOnlyPermitServerMeasurementsOnAnActivePath() {
+        assertTrue(AutoBalancer.canMeasure(offline, startingOnActivePath = true))
+        assertFalse(AutoBalancer.canMeasure(offline, startingOnActivePath = false))
+        val login = offline.copy(observations = mapOf("site" to NetworkProbe.Observation.LOGIN_REQUIRED))
+        assertFalse(AutoBalancer.canMeasure(login, startingOnActivePath = true))
+    }
+
+    @Test
     fun offlineDoesNotAuthorizeDialingAnOldSelection() = runBlocking {
         val balancer = AutoBalancer(PingEngine(RuntimeEnvironment.getApplication()))
         val home = provider.copy(id = 2, role = ServerRole.NORMAL, uuid = "00000000-0000-4000-8000-000000000001")
