@@ -264,4 +264,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Aboneliğe göre otomatik</string>
     <string name="settings_auto_by_subscription_text">Ana ekranda modun altında: otomatik modlar yalnızca tek bir aboneliğin sunucularından seçebilir</string>
+    <string name="settings_classic_title">Klasik tasarım</string>
+    <string name="settings_classic_text">Büyük bağlantı düğmesi ve beş sekme</string>
 </resources>

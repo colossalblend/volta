@@ -77,11 +77,26 @@ class HomeMotionTest {
         assertEquals(1, taps)
     }
 
-    private fun home(state: VoltaUiState, toggle: () -> Unit = {}) {
+    @Test fun atlasKeepsCancellationWhenTheListEmpties() {
+        var taps = 0
+        home(VoltaUiState(vpnState = VpnConnectionState.CONNECTING), atlas = true) { taps++ }
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.home_disc_busy)).performClick()
+        assertEquals(1, taps)
+    }
+
+    @Test fun atlasOpensServerPickerFromTheCurrentServer() {
+        val node = ServerEntity(id = 1, remark = "Italy", address = "test.invalid", port = 443)
+        home(VoltaUiState(selectedServer = node, servers = listOf(node)), atlas = true)
+        compose.onNodeWithText("Italy").performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_search_hint), useUnmergedTree = true).assertExists()
+    }
+
+    private fun home(state: VoltaUiState, atlas: Boolean = false, toggle: () -> Unit = {}) {
         compose.setContent {
             VoltaTheme {
                 CompositionLocalProvider(LocalLiteMode provides true) {
                     HomeContent(
+                        atlas = atlas,
                         state = state, mode = ConnectMode.AUTO_HOME_LTE, phase = ConnectPhase.IDLE,
                         speed = SpeedHistory(), pick = null, update = UpdateState.Idle,
                         openFlux = OpenFluxRunner.Status.Idle, now = 0L,

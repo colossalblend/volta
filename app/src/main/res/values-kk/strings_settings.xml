@@ -264,4 +264,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Жазылым бойынша авто</string>
     <string name="settings_auto_by_subscription_text">Басты экрандағы режим астында: автоматты режимдер тек бір жазылымның серверлерінен таңдай алады</string>
+    <string name="settings_classic_title">Классикалық дизайн</string>
+    <string name="settings_classic_text">Үлкен қосылу түймесі және бес қойынды</string>
 </resources>

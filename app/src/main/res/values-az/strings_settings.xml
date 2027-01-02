@@ -264,4 +264,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Abunəyə görə avto</string>
     <string name="settings_auto_by_subscription_text">Əsas ekranda rejimin altında: avtomatik rejimlər yalnız bir abunənin serverlərindən seçə bilər</string>
+    <string name="settings_classic_title">Klassik dizayn</string>
+    <string name="settings_classic_text">Böyük qoşulma düyməsi və beş bölmə</string>
 </resources>

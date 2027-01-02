@@ -258,4 +258,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">按订阅自动</string>
     <string name="settings_auto_by_subscription_text">在主屏幕的模式下方：自动模式可以只从一个订阅的服务器中选择</string>
+    <string name="settings_classic_title">经典设计</string>
+    <string name="settings_classic_text">大号连接按钮和五个标签页</string>
 </resources>

@@ -270,4 +270,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Auto por assinatura</string>
     <string name="settings_auto_by_subscription_text">Abaixo do modo na tela inicial: os modos automáticos podem escolher só entre os servidores de uma assinatura</string>
+    <string name="settings_classic_title">Design clássico</string>
+    <string name="settings_classic_text">Botão de conexão grande e cinco abas</string>
 </resources>

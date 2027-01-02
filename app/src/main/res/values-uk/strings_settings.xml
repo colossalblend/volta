@@ -276,4 +276,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Авто за підписками</string>
     <string name="settings_auto_by_subscription_text">Під режимом на головному екрані: автоматичні режими можуть вибирати лише з серверів однієї підписки</string>
+    <string name="settings_classic_title">Старий дизайн</string>
+    <string name="settings_classic_text">Велика кнопка підключення та п’ять вкладок</string>
 </resources>

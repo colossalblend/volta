@@ -159,6 +159,8 @@ fun HomeScreen(
     val live = vm.uiState.collectAsStateWithLifecycle()
     val mode by vm.connectMode.collectAsStateWithLifecycle()
     val gaming by vm.gaming.collectAsStateWithLifecycle()
+    val classic by vm.classic.collectAsStateWithLifecycle()
+    val hideBalancers by vm.hideBalancers.collectAsStateWithLifecycle()
     val measured by vm.measuredDecision.collectAsStateWithLifecycle()
     val spread = remember(measured, selectedId) {
         measured?.ranked?.firstOrNull { it.server.id == selectedId && it.confirmed && it.successfulSamples >= 2 }?.jitterMs
@@ -180,6 +182,9 @@ fun HomeScreen(
     val gemini = viewModel<GeminiViewModel>()
 
     HomeContent(
+        atlas = !classic && !LocalTv.current,
+        hideBalancers = hideBalancers,
+        onServer = vm::selectServer,
         state = state,
         livePing = livePing,
         mode = mode,
@@ -262,6 +267,9 @@ fun HomeContent(
     gaming: Boolean = false,
     onGaming: (Boolean) -> Unit = {},
     spreadMs: Long? = null,
+    atlas: Boolean = false,
+    hideBalancers: Boolean = true,
+    onServer: (Long) -> Unit = {},
     livePing: LiveCheck? = null,
     /** The Gemini line for the server in use (GeminiHomeLine); null leaves it out. */
     gemini: (@Composable () -> Unit)? = null,
@@ -299,6 +307,15 @@ fun HomeContent(
     val moving = state.isConnected && (switching != null || working) ||
         (switching != null && state.vpnState == VpnConnectionState.CONNECTING)
     val hasServers = state.servers.isNotEmpty()
+    var picker by remember { mutableStateOf(false) }
+    if (atlas && picker && hasServers) {
+        AtlasPicker(state, mode, homeCount, lteCount, hideBalancers,
+            onDismiss = { picker = false }, onAll = { picker = false; onOpenServers() },
+            onMode = { picker = false; onSelectMode(it) }, onServer = { picker = false; onServer(it) },
+            onLteMissing = { picker = false; onLteMissing() }) {
+            if (limitShown) SubscriptionLimitRow(state.subscriptions, limit ?: 0L, onAutoSubscription)
+        }
+    }
     // Must stay tappable while connected, otherwise a server that vanished under the
     // tunnel leaves no way to turn the VPN off.
     val discEnabled = hasServers || state.isConnected || working || state.vpnState == VpnConnectionState.CONNECTING
@@ -314,6 +331,7 @@ fun HomeContent(
             .background(MaterialTheme.colorScheme.background)
     ) {
         val viewport = maxHeight
+        if (atlas) AtlasGlobe(state.isConnected, selected?.remark, working)
         val discSize = min(min(maxWidth * 0.92f, viewport * 0.47f), 380.dp)
 
         LazyColumn(
@@ -325,7 +343,7 @@ fun HomeContent(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = viewport - PEEK)
+                        .heightIn(min = if (atlas) viewport - 12.dp else viewport - PEEK)
                         .statusBarsPadding(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
@@ -346,28 +364,33 @@ fun HomeContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(vertical = 8.dp)
                     ) {
-                        PowerButton(
-                            state = state.vpnState,
-                            working = working,
-                            enabled = discEnabled,
-                            onClick = onToggle,
-                            size = discSize,
-                            activity = if (state.isConnected && !rememberReducedMotion()) trafficActivity(liveTraffic()) else 0f,
-                            switching = moving,
-                            modifier = if (discEnabled) Modifier.focusRequester(startFocus) else Modifier
-                        )
-                        ConnectionHeadline(
-                            state = state.vpnState,
-                            phaseCaption = if (phase.caption != 0) stringResource(phase.caption) else "",
-                            serverName = presentation?.let { shownServerName(it) }.orEmpty(),
-                            idleCaption = if (hasServers) {
-                                stringResource(R.string.home_tap_disc)
-                            } else {
-                                stringResource(R.string.home_add_subscription_first)
-                            },
-                            switchingTo = if (moving) target?.let { shownServerName(it) }
-                                ?: switching?.let { shownServerName(it.name) }.orEmpty() else null
-                        )
+                        if (atlas) AtlasPower(
+                            state.vpnState, working, moving, phase, discEnabled, onToggle,
+                            if (discEnabled) Modifier.focusRequester(startFocus) else Modifier
+                        ) else {
+                            PowerButton(
+                                state = state.vpnState,
+                                working = working,
+                                enabled = discEnabled,
+                                onClick = onToggle,
+                                size = discSize,
+                                activity = if (state.isConnected && !rememberReducedMotion()) trafficActivity(liveTraffic()) else 0f,
+                                switching = moving,
+                                modifier = if (discEnabled) Modifier.focusRequester(startFocus) else Modifier
+                            )
+                            ConnectionHeadline(
+                                state = state.vpnState,
+                                phaseCaption = if (phase.caption != 0) stringResource(phase.caption) else "",
+                                serverName = presentation?.let { shownServerName(it) }.orEmpty(),
+                                idleCaption = if (hasServers) {
+                                    stringResource(R.string.home_tap_disc)
+                                } else {
+                                    stringResource(R.string.home_add_subscription_first)
+                                },
+                                switchingTo = if (moving) target?.let { shownServerName(it) }
+                                    ?: switching?.let { shownServerName(it.name) }.orEmpty() else null
+                            )
+                        }
                         AnimatedVisibility(
                             // Up while it switches: the tunnel and its clock carry on.
                             visible = state.isConnected && (!working || moving),
@@ -401,6 +424,16 @@ fun HomeContent(
 
                     if (hasServers) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (atlas) Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                VoltaChip(atlasModeLabel(mode), selected = true, onClick = { picker = true })
+                                if (mode != ConnectMode.MANUAL) VoltaChip(
+                                    text = stringResource(R.string.servers_filter_gaming), selected = gaming,
+                                    icon = Icons.Rounded.SportsEsports, onClick = { onGaming(!gaming) }
+                                )
+                            }
                             ServerCapsule(
                                 server = selected,
                                 livePing = livePing,
@@ -408,41 +441,43 @@ fun HomeContent(
                                 presentation = presentation,
                                 subscription = selected?.subscriptionId?.let { subscriptionOf[it] },
                                 manual = mode == ConnectMode.MANUAL,
-                                onClick = onOpenServers,
+                                onClick = if (atlas) ({ picker = true }) else onOpenServers,
                                 switching = moving
                             )
-                            ModeSelector(
-                                mode = mode,
-                                homeCount = homeCount,
-                                lteCount = lteCount,
-                                totalCount = homeCount + lteCount,
-                                onSelect = onSelectMode,
-                                onLteMissing = onLteMissing
-                            )
-                            if (mode != ConnectMode.MANUAL) {
-                                VoltaChip(
-                                    text = stringResource(R.string.servers_filter_gaming),
-                                    selected = gaming,
-                                    onClick = { onGaming(!gaming) }
+                            if (!atlas) {
+                                ModeSelector(
+                                    mode = mode,
+                                    homeCount = homeCount,
+                                    lteCount = lteCount,
+                                    totalCount = homeCount + lteCount,
+                                    onSelect = onSelectMode,
+                                    onLteMissing = onLteMissing
                                 )
-                            }
-                            AnimatedVisibility(
-                                visible = limitShown,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically()
-                            ) {
-                                SubscriptionLimitRow(
-                                    subscriptions = state.subscriptions,
-                                    chosen = limit ?: 0L,
-                                    onChoose = onAutoSubscription
-                                )
-                            }
-                            AnimatedVisibility(visible = mode == ConnectMode.MANUAL) {
-                                // The capsule above already names the server.
-                                ManualModeStrip(
-                                    serverName = "",
-                                    onBackToAuto = { onSelectMode(ConnectMode.AUTO_HOME_LTE) }
-                                )
+                                if (mode != ConnectMode.MANUAL) {
+                                    VoltaChip(
+                                        text = stringResource(R.string.servers_filter_gaming),
+                                        selected = gaming,
+                                        onClick = { onGaming(!gaming) }
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = limitShown,
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically()
+                                ) {
+                                    SubscriptionLimitRow(
+                                        subscriptions = state.subscriptions,
+                                        chosen = limit ?: 0L,
+                                        onChoose = onAutoSubscription
+                                    )
+                                }
+                                AnimatedVisibility(visible = mode == ConnectMode.MANUAL) {
+                                    // The capsule above already names the server.
+                                    ManualModeStrip(
+                                        serverName = "",
+                                        onBackToAuto = { onSelectMode(ConnectMode.AUTO_HOME_LTE) }
+                                    )
+                                }
                             }
                         }
                     } else {

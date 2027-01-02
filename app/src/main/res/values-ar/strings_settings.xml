@@ -288,4 +288,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">تلقائي حسب الاشتراك</string>
     <string name="settings_auto_by_subscription_text">أسفل الوضع في الشاشة الرئيسية: يمكن للأوضاع التلقائية أن تختار من خوادم اشتراك واحد فقط</string>
+    <string name="settings_classic_title">التصميم الكلاسيكي</string>
+    <string name="settings_classic_text">زر اتصال كبير وخمس علامات تبويب</string>
 </resources>

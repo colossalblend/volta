@@ -88,6 +88,7 @@ import com.ars3nb.volta.core.vpn.VoltaVpnService
 import com.ars3nb.volta.data.model.ConnectMode
 import com.ars3nb.volta.data.model.PingType
 import com.ars3nb.volta.data.prefs.DesignTheme
+import com.ars3nb.volta.ui.navigation.Routes
 import com.ars3nb.volta.ui.GeminiViewModel
 import com.ars3nb.volta.ui.VoltaViewModel
 import com.ars3nb.volta.ui.collectQuietState
@@ -118,7 +119,7 @@ import com.ars3nb.volta.ui.tv.focusRing
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(vm: VoltaViewModel) {
+fun SettingsScreen(vm: VoltaViewModel, onOpenTab: (String) -> Unit = {}) {
     val state by vm.collectQuietState()
     val autoFailover by vm.autoFailover.collectAsStateWithLifecycle()
     val pingOnStart by vm.pingOnStart.collectAsStateWithLifecycle()
@@ -132,6 +133,7 @@ fun SettingsScreen(vm: VoltaViewModel) {
     val autoRecheck by vm.autoRecheck.collectAsStateWithLifecycle()
     val autoBySubscription by vm.autoBySubscription.collectAsStateWithLifecycle()
     val simpleMode by vm.simpleMode.collectAsStateWithLifecycle()
+    val classic by vm.classic.collectAsStateWithLifecycle()
     val update by vm.updateState.collectAsStateWithLifecycle()
     val updateAutoCheck by vm.updateAutoCheck.collectAsStateWithLifecycle()
     val updateBeta by vm.updateBeta.collectAsStateWithLifecycle()
@@ -146,17 +148,55 @@ fun SettingsScreen(vm: VoltaViewModel) {
     // A TV has no shade for tiles and shows a banner instead of the app icon.
     val tv = LocalTv.current
     val rows = remember(tv) { Tv.settingsRows(tv, Build.VERSION.SDK_INT) }
+    var about by remember { mutableStateOf(false) }
+    if (about && !classic && !tv) {
+        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { about = false }) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("Volta  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.settings_help_text))
+                LinkRow(Icons.AutoMirrored.Rounded.MenuBook, primary, stringResource(R.string.settings_help_title),
+                    HELP_URL.removePrefix("https://"), onClick = {
+                        about = false
+                        if (!Tv.tryStart(context, Intent(Intent.ACTION_VIEW, android.net.Uri.parse(HELP_URL)))) {
+                            vm.showMessage(UiText.of(R.string.settings_no_browser, HELP_URL.removePrefix("https://")))
+                        }
+                    })
+                androidx.compose.material3.Button(onClick = { about = false }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.routing_close))
+                }
+            }
+        }
+    }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.settings_title), fontWeight = FontWeight.SemiBold) }, colors = barColors()) }
+        topBar = {
+            if (classic || tv) TopAppBar(title = { Text(stringResource(R.string.settings_title), fontWeight = FontWeight.SemiBold) }, colors = barColors())
+            else androidx.compose.material3.CenterAlignedTopAppBar(
+                title = { Text(stringResource(R.string.settings_title), fontWeight = FontWeight.SemiBold) }, colors = barColors()
+            )
+        }
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (!classic && !tv) item {
+                VoltaCard(contentPadding = 10) {
+                    LinkRow(Icons.Rounded.CloudSync, primary, stringResource(R.string.home_tab_subscriptions), null,
+                        onClick = { onOpenTab(Routes.SUBSCRIPTIONS) })
+                    LinkRow(Icons.Rounded.Dns, primary, stringResource(R.string.home_tab_servers), null,
+                        onClick = { onOpenTab(Routes.SERVERS) })
+                    LinkRow(Icons.Rounded.SyncAlt, primary, stringResource(R.string.home_tab_routing), null,
+                        onClick = { onOpenTab(Routes.ROUTING) })
+                    LinkRow(Icons.Rounded.Public, primary, stringResource(R.string.settings_section_about),
+                        "Volta ${BuildConfig.VERSION_NAME}", onClick = { about = true })
+                }
+            }
             item {
                 VoltaCard(contentPadding = 10) {
+                    if (!tv) SwitchRow(Icons.Rounded.Public, primary, stringResource(R.string.settings_classic_title),
+                        stringResource(R.string.settings_classic_text), classic, vm::setClassic)
                     SwitchRow(
                         icon = Icons.Rounded.TouchApp,
                         tint = primary,

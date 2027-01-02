@@ -264,4 +264,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Auto nach Abo</string>
     <string name="settings_auto_by_subscription_text">Unter dem Modus auf dem Startbildschirm: Die Automodi können nur aus den Servern eines Abos wählen</string>
+    <string name="settings_classic_title">Klassisches Design</string>
+    <string name="settings_classic_text">Große Verbindungstaste und fünf Tabs</string>
 </resources>

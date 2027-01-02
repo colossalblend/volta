@@ -264,4 +264,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Obuna bo‘yicha avto</string>
     <string name="settings_auto_by_subscription_text">Bosh ekrandagi rejim ostida: avtomatik rejimlar faqat bitta obuna serverlaridan tanlashi mumkin</string>
+    <string name="settings_classic_title">Klassik dizayn</string>
+    <string name="settings_classic_text">Katta ulanish tugmasi va beshta varaq</string>
 </resources>

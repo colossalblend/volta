@@ -231,6 +231,8 @@ class VoltaRepository(private val context: Context) {
     val followNetwork = prefs.followNetwork
     val autoRecheck = prefs.autoRecheck
     val gaming = prefs.gaming
+    val classic = prefs.classic
+    suspend fun setClassic(value: Boolean) = prefs.setClassic(value)
     private var reserve: FastReserve? = null
     val hideBalancers = prefs.hideBalancers
     val simpleMode = prefs.simpleMode

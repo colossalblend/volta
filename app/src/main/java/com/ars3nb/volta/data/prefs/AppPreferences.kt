@@ -54,6 +54,7 @@ class AppPreferences(private val context: Context) {
         val followNetwork = booleanPreferencesKey("follow_network")
         val autoRecheck = booleanPreferencesKey("auto_recheck")
         val gaming = booleanPreferencesKey("gaming_mode")
+        val classic = booleanPreferencesKey("classic_layout")
         val hideBalancers = booleanPreferencesKey("hide_balancers")
         val simpleMode = booleanPreferencesKey("simple_mode")
         val lastGoodHome = longPreferencesKey("last_good_home")
@@ -195,6 +196,10 @@ class AppPreferences(private val context: Context) {
     /** Clash url-test style: re-measure the group in the background while connected. */
     val autoRecheck: Flow<Boolean> = context.dataStore.data.map { it[Keys.autoRecheck] ?: true }
     val gaming: Flow<Boolean> = context.dataStore.data.map { it[Keys.gaming] ?: false }
+    val classic = context.dataStore.data.map { it[Keys.classic] ?: false }
+    suspend fun setClassic(value: Boolean) {
+        context.dataStore.edit { it[Keys.classic] = value }
+    }
 
     suspend fun setGaming(enabled: Boolean) {
         context.dataStore.edit { it[Keys.gaming] = enabled }
@@ -362,7 +367,7 @@ class AppPreferences(private val context: Context) {
     private val backupBooleans = listOf(
         Keys.autoFailover, Keys.pingOnStart, Keys.localDns, Keys.blockTorrents, Keys.sendHwid,
         Keys.batterySaver, Keys.autoConnect, Keys.refreshOnLaunch, Keys.followNetwork,
-            Keys.autoRecheck, Keys.gaming, Keys.hideBalancers, Keys.simpleMode, Keys.autoBySubscription, Keys.geminiAfterConnect
+            Keys.autoRecheck, Keys.gaming, Keys.classic, Keys.hideBalancers, Keys.simpleMode, Keys.autoBySubscription, Keys.geminiAfterConnect
     )
     private val backupStrings = listOf(
         Keys.designTheme, Keys.perAppMode, Keys.defaultPingType, Keys.adBlock, Keys.connectMode

@@ -270,4 +270,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">Auto par abonnement</string>
     <string name="settings_auto_by_subscription_text">Sous le mode sur l\'écran d\'accueil : les modes auto peuvent choisir uniquement parmi les serveurs d\'un abonnement</string>
+    <string name="settings_classic_title">Interface classique</string>
+    <string name="settings_classic_text">Grand bouton de connexion et cinq onglets</string>
 </resources>

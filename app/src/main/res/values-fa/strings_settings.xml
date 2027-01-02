@@ -264,4 +264,6 @@
     <!-- Auto by subscription -->
     <string name="settings_auto_by_subscription_title">خودکار بر اساس اشتراک</string>
     <string name="settings_auto_by_subscription_text">زیر حالت در صفحهٔ اصلی: حالت‌های خودکار می‌توانند فقط از سرورهای یک اشتراک انتخاب کنند</string>
+    <string name="settings_classic_title">طرح کلاسیک</string>
+    <string name="settings_classic_text">دکمه اتصال بزرگ و پنج زبانه</string>
 </resources>

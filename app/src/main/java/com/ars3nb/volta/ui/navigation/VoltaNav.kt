@@ -103,6 +103,7 @@ import com.ars3nb.volta.ui.screens.SettingsScreen
 import com.ars3nb.volta.ui.screens.SimpleHomeScreen
 import com.ars3nb.volta.ui.screens.SubscriptionsScreen
 import com.ars3nb.volta.ui.theme.VoltaTheme
+import com.ars3nb.volta.data.prefs.DesignTheme
 
 object Routes {
     const val HOME = "home"
@@ -199,17 +200,43 @@ private fun FullApp(
     current: String?,
     showBottomBar: Boolean
 ) {
-    Scaffold(
-        // Each screen handles the status bar itself (the home screen draws under it).
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = {
-            if (showBottomBar) {
-                VoltaBottomBar(current) { route -> nav.openTab(current, route) }
+    val classic by vm.classic.collectAsStateWithLifecycle()
+    val design by vm.designTheme.collectAsStateWithLifecycle()
+    val colors = MaterialTheme.colorScheme
+    val atlas = !classic && design == DesignTheme.VOLTA
+    MaterialTheme(colorScheme = if (!atlas) colors else colors.copy(
+        background = Color(0xFF121214), surface = Color(0xFF202023),
+        primary = Color(0xFF87BCFF), onPrimary = Color(0xFF062C55),
+        primaryContainer = Color(0xFF203B5D), onPrimaryContainer = Color(0xFFD8EAFF)
+    )) {
+        Scaffold(
+            // Each screen handles the status bar itself (the home screen draws under it).
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                if (showBottomBar) {
+                    if (!classic && (current == Routes.HOME || current == Routes.SETTINGS)) {
+                        androidx.compose.material3.NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                            listOf(TABS.first(), TABS.last()).forEach { tab ->
+                                val active = tab.route == current
+                                androidx.compose.material3.NavigationBarItem(
+                                    selected = active, onClick = { nav.openTab(current, tab.route) },
+                                    icon = { Icon(if (active) tab.chosenIcon else tab.icon, null) },
+                                    label = { Text(stringResource(tab.label)) },
+                                    colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = Color.Transparent
+                                    )
+                                )
+                            }
+                        }
+                    } else VoltaBottomBar(current) { route -> nav.openTab(current, route) }
+                }
             }
+        ) { padding ->
+            VoltaNavHost(vm, nav, Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding))
         }
-    ) { padding ->
-        VoltaNavHost(vm, nav, Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding))
     }
 }
 
@@ -293,7 +320,7 @@ private fun VoltaNavHost(vm: VoltaViewModel, nav: NavHostController, modifier: M
             RoutingScreen(vm = vm, onOpenPerApp = { nav.navigate(Routes.PER_APP) })
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(vm = vm)
+            SettingsScreen(vm = vm, onOpenTab = { nav.openTab(Routes.SETTINGS, it) })
         }
         composable(
             Routes.PER_APP,
