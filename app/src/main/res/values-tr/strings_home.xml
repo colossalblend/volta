@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">Dosya açılamadı</string>
     <string name="home_backup_restore_failed">Dosyadan geri yüklenemedi</string>
     <string name="home_phase_preparing">Bağlantı hazırlanıyor…</string>
+    <string name="home_phase_waiting_network">Ağ bekleniyor. Otomatik olarak yeniden deneniyor…</string>
     <string name="home_phase_rechecking">Erişim kontrol ediliyor…</string>
     <string name="home_phase_probing">Ağ kontrol ediliyor: Home mu, LTE mi…</string>
     <string name="home_phase_measuring">En hızlı sunucu aranıyor…</string>

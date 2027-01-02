@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">Faylni ochib boʻlmadi</string>
     <string name="home_backup_restore_failed">Fayldan tiklab boʻlmadi</string>
     <string name="home_phase_preparing">Ulanishga tayyorlanmoqda…</string>
+    <string name="home_phase_waiting_network">Tarmoq kutilmoqda. Ulanish avtomatik qayta urinilmoqda…</string>
     <string name="home_phase_rechecking">Kirish tekshirilmoqda…</string>
     <string name="home_phase_probing">Tarmoq tekshirilmoqda: Home yoki LTE…</string>
     <string name="home_phase_measuring">Eng tez server qidirilmoqda…</string>

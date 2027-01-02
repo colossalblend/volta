@@ -46,6 +46,7 @@
     <string name="home_backup_open_failed">无法打开文件</string>
     <string name="home_backup_restore_failed">无法从文件恢复</string>
     <string name="home_phase_preparing">正在准备连接…</string>
+    <string name="home_phase_waiting_network">正在等待网络，将自动重试…</string>
     <string name="home_phase_rechecking">正在检查访问权限…</string>
     <string name="home_phase_probing">正在检查网络：Home 还是 LTE…</string>
     <string name="home_phase_measuring">正在寻找最快的服务器…</string>

@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">Файлды ашу мүмкін болмады</string>
     <string name="home_backup_restore_failed">Файлдан қалпына келтіру мүмкін болмады</string>
     <string name="home_phase_preparing">Қосылуға дайындалуда…</string>
+    <string name="home_phase_waiting_network">Желі күтілуде. Қосылу әрекеті автоматты түрде қайталанады…</string>
     <string name="home_phase_rechecking">Қолжетімділік тексерілуде…</string>
     <string name="home_phase_probing">Желіні тексеруде: Home әлде LTE…</string>
     <string name="home_phase_measuring">Ең жылдам серверді іздеуде…</string>

@@ -52,6 +52,7 @@
     <string name="home_backup_open_failed">Не вдалося відкрити файл</string>
     <string name="home_backup_restore_failed">Не вдалося відновити з файлу</string>
     <string name="home_phase_preparing">Готую підключення…</string>
+    <string name="home_phase_waiting_network">Чекаю на мережу. Повторюю спробу підключення…</string>
     <string name="home_phase_rechecking">Перевіряємо доступ…</string>
     <string name="home_phase_probing">Перевіряю мережу: Home чи LTE…</string>
     <string name="home_phase_measuring">Шукаю найшвидший сервер…</string>

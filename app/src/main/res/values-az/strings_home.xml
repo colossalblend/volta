@@ -48,6 +48,7 @@
     <string name="home_backup_open_failed">Faylı açmaq alınmadı</string>
     <string name="home_backup_restore_failed">Fayldan bərpa etmək alınmadı</string>
     <string name="home_phase_preparing">Qoşulmağa hazırlaşır…</string>
+    <string name="home_phase_waiting_network">Şəbəkə gözlənilir. Avtomatik yenidən cəhd edilir…</string>
     <string name="home_phase_rechecking">Giriş yoxlanılır…</string>
     <string name="home_phase_probing">Şəbəkə yoxlanılır: Home, yoxsa LTE…</string>
     <string name="home_phase_measuring">Ən sürətli server axtarılır…</string>
