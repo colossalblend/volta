@@ -593,7 +593,8 @@ private fun Progress(text: String, progress: Float?) {
 private fun ReceivedBody(s: ShareState.Received, onAdd: () -> Unit, onDiscard: () -> Unit) {
     val preview = remember(s) { SharePayload.preview(s.text) }
     val (icon, title) = kindLook(preview.kind, preview.hidden)
-    val addable = preview.kind != Kind.Empty && preview.kind != Kind.Unknown && preview.kind != Kind.Control
+    val addable = preview.kind != Kind.Empty && preview.kind != Kind.Unknown && preview.kind != Kind.Control &&
+        preview.kind != Kind.ProviderLocked
     Column(Modifier.fillMaxWidth()) {
         Text(
             stringResource(R.string.share_received_title, label(s.peer)),
@@ -648,6 +649,7 @@ private fun kindLook(kind: Kind, hidden: Boolean): Pair<ImageVector, String> = w
         Icons.Rounded.CloudSync to stringResource(R.string.settings_import_sub)
     }
     Kind.Encrypted -> Icons.Rounded.EnhancedEncryption to stringResource(R.string.settings_import_encrypted)
+    Kind.ProviderLocked -> Icons.Rounded.EnhancedEncryption to stringResource(R.string.settings_provider_locked)
     is Kind.Server -> Icons.Rounded.Storage to stringResource(R.string.settings_import_server)
     is Kind.Servers -> Icons.Rounded.Storage to pluralStringResource(R.plurals.settings_import_servers, kind.count, kind.count)
     Kind.AmneziaKey -> Icons.Rounded.Key to stringResource(R.string.settings_import_amnezia)

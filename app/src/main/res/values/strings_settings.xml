@@ -268,4 +268,5 @@
     <string name="settings_auto_by_subscription_text">Under the mode on the home screen: the auto modes can pick only from one subscription\'s servers</string>
     <string name="settings_classic_title">Classic design</string>
     <string name="settings_classic_text">Large power button and five tabs</string>
+    <string name="settings_provider_locked">This link is encrypted for another app. Ask the provider for a volta://crypt/ link or an HTTPS subscription.</string>
 </resources>

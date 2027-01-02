@@ -319,6 +319,10 @@ private fun DetectedLine(kind: Kind) {
                     stringResource(R.string.settings_import_sub), stringResource(R.string.settings_import_sub_hint)
                 )
             }
+            Kind.ProviderLocked -> Look(
+                Icons.Rounded.EnhancedEncryption, scheme.primary,
+                stringResource(R.string.settings_import_encrypted), stringResource(R.string.settings_provider_locked)
+            )
             Kind.Encrypted -> Look(
                 Icons.Rounded.EnhancedEncryption, palette.good,
                 stringResource(R.string.settings_import_encrypted), stringResource(R.string.settings_import_encrypted_hint)
@@ -367,7 +371,7 @@ private fun DetectedLine(kind: Kind) {
 private data class Look(val icon: ImageVector, val tint: Color, val title: String, val body: String)
 
 private val Kind.canSubmit: Boolean
-    get() = this != Kind.Empty && this != Kind.Unknown
+    get() = this != Kind.Empty && this != Kind.Unknown && this != Kind.ProviderLocked
 
 /** The button says what it will do. */
 @get:StringRes
@@ -378,7 +382,7 @@ private val Kind.action: Int
         is Kind.Servers -> R.string.settings_import_add_servers
         Kind.AmneziaKey, Kind.Conf, Kind.Json -> R.string.settings_import_import
         Kind.Control -> R.string.settings_import_run
-        Kind.Empty, Kind.Unknown -> R.string.settings_import_title
+        Kind.Empty, Kind.Unknown, Kind.ProviderLocked -> R.string.settings_import_title
     }
 
 /** Server link schemes, shown as they are in every language. */

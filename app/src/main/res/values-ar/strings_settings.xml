@@ -290,4 +290,5 @@
     <string name="settings_auto_by_subscription_text">أسفل الوضع في الشاشة الرئيسية: يمكن للأوضاع التلقائية أن تختار من خوادم اشتراك واحد فقط</string>
     <string name="settings_classic_title">التصميم الكلاسيكي</string>
     <string name="settings_classic_text">زر اتصال كبير وخمس علامات تبويب</string>
+    <string name="settings_provider_locked">الرابط مشفّر لتطبيق آخر. اطلب من المزوّد رابط volta://crypt/ أو اشتراك HTTPS.</string>
 </resources>

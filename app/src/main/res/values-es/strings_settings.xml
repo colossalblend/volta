@@ -272,4 +272,5 @@
     <string name="settings_auto_by_subscription_text">Bajo el modo en la pantalla principal: los modos automáticos pueden elegir solo entre los servidores de una suscripción</string>
     <string name="settings_classic_title">Diseño clásico</string>
     <string name="settings_classic_text">Botón de conexión grande y cinco pestañas</string>
+    <string name="settings_provider_locked">Enlace cifrado para otra aplicación. Pide al proveedor un enlace volta://crypt/ o una suscripción HTTPS.</string>
 </resources>

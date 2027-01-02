@@ -61,12 +61,39 @@ class ConnectionGuard(
                 if (state == VpnConnectionState.CONNECTED && id > 0 && since > 0 && !picking && switching == null)
                     GuardExit(id, since) else null
             }
-            combine(exit, ScreenState.on) { live, on -> live to on }
-                .watchGuard(SystemClock::elapsedRealtime) { live, schedule -> watch(app, live, schedule) }
+            val sessions = combine(exit, ScreenState.on) { live, on -> live to on }
+            launch {
+                sessions.distinctUntilChanged().collectLatest { (live, on) ->
+                    if (live != null && !on) watchSleeping(app, live)
+                }
+            }
+            sessions.watchGuard(SystemClock::elapsedRealtime) { live, schedule -> watch(app, live, schedule) }
         }
     }
 
-    private fun current(exit: GuardExit) = ScreenState.on.value && repository.isConnected() &&
+    // No wake lock or alarm. A screen/session change cancels the timer and its in-flight check.
+    private suspend fun watchSleeping(app: Context, exit: GuardExit) {
+        while (current(exit, false)) {
+            val power = DeviceState.power(app)
+            delay(GuardPolicy.screenOffInterval(power.batteryLow || power.powerSave || repository.batterySaver.first(), power.charging))
+            if (!current(exit, false) || DeviceState.underlying(app) != DeviceState.Underlying.OK) continue
+            val traffic = repository.traffic.value
+            if (GuardPolicy.defer(VoltaVpnService.tunnelCheckInProgress, traffic.uplinkSpeed, traffic.downlinkSpeed)) continue
+            coroutineScope {
+                launch {
+                    try {
+                        if (current(exit, false)) repository.guardCheck(full = false)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("ConnectionGuard", "Screen-off check skipped: ${e.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun current(exit: GuardExit, screenOn: Boolean = true) = ScreenState.on.value == screenOn && repository.isConnected() &&
         repository.liveServerId.value == exit.id && repository.connectedSince.value == exit.connectedSince &&
         !repository.autoPicking.value && repository.switching.value == null
 
@@ -93,7 +120,7 @@ class ConnectionGuard(
                     try {
                         val compare = GuardPolicy.fullAllowed(power.batteryLow || power.powerSave, power.charging) &&
                             schedule.fullDue(SystemClock.elapsedRealtime(), repository.batterySaver.first()) &&
-                            repository.autoRecheck.first()
+                            (repository.autoRecheck.first() || repository.gaming.first())
                         val traffic = repository.traffic.value
                         currentCoroutineContext().ensureActive()
                         val defer = GuardPolicy.defer(

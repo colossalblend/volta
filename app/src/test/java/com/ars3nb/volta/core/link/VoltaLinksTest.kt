@@ -8,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoltaLinksTest {
+    @Test fun externalImportsAcceptOnlySubscriptionData() {
+        for (scheme in listOf("happ", "incy")) {
+            assertEquals("https://example.org/sub?t=a+b", sub("$scheme://add/https://example.org/sub?t=a+b").url)
+            assertEquals(ImportDetector.Kind.Encrypted, ImportDetector.detect("$scheme://import/volta%3A%2F%2Fcrypt%2Ftoken"))
+            assertTrue(VoltaLinks.parse("$scheme://add/volta://connect") is VoltaLinks.Invalid)
+            assertTrue(VoltaLinks.parse("$scheme://crypt5/token") is VoltaLinks.Invalid)
+            assertEquals(ImportDetector.Kind.ProviderLocked, ImportDetector.detect("$scheme://crypt4/token"))
+        }
+    }
 
     private fun sub(link: String) = VoltaLinks.parse(link) as VoltaLinks.AddSubscription
 

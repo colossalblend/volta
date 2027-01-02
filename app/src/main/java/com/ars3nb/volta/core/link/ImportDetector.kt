@@ -17,6 +17,7 @@ object ImportDetector {
         data object Empty : Kind
         data class Subscription(val hidden: Boolean) : Kind { override val isSubscription get() = true }
         data object Encrypted : Kind { override val isSubscription get() = true }
+        data object ProviderLocked : Kind
         data class Server(val protocol: String) : Kind
         data class Servers(val count: Int) : Kind
         data object AmneziaKey : Kind
@@ -29,13 +30,13 @@ object ImportDetector {
     fun detect(raw: String): Kind {
         val t = raw.trim()
         if (t.isEmpty()) return Kind.Empty
-        if (t.startsWith("volta://", ignoreCase = true)) {
+        if (t.startsWith("volta://", ignoreCase = true) || VoltaLinks.external(t)) {
             return when (val a = VoltaLinks.parse(t)) {
                 is VoltaLinks.AddSubscription -> Kind.Subscription(a.hidden)
                 is VoltaLinks.AddEncrypted -> Kind.Encrypted
                 is VoltaLinks.ImportContent -> detect(a.value).takeUnless { it == Kind.Empty } ?: Kind.Unknown
                 is VoltaLinks.Connect, VoltaLinks.Disconnect, VoltaLinks.Toggle -> Kind.Control
-                is VoltaLinks.Invalid -> Kind.Unknown
+                is VoltaLinks.Invalid -> if (a.message == com.ars3nb.volta.R.string.settings_provider_locked) Kind.ProviderLocked else Kind.Unknown
             }
         }
         if (t.startsWith("https://", true) || t.startsWith("http://", true)) {

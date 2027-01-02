@@ -889,7 +889,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addSubscription(name: String, url: String, onComplete: (Boolean) -> Unit = {}) {
         // An import or encrypted link pasted into the address field.
-        if (url.trim().startsWith("volta://", ignoreCase = true)) {
+        if (url.trim().startsWith("volta://", ignoreCase = true) || VoltaLinks.external(url.trim())) {
             handleDeepLink(url, onComplete, nameOverride = name)
             return
         }
@@ -1081,7 +1081,7 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importLink(link: String, onComplete: (Boolean) -> Unit = {}) {
         // A volta:// link pasted or shared into the app works like one that was opened.
-        if (link.trim().startsWith("volta://", ignoreCase = true)) {
+        if (link.trim().startsWith("volta://", ignoreCase = true) || VoltaLinks.external(link.trim())) {
             handleDeepLink(link, onComplete)
             return
         }

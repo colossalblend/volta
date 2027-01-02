@@ -72,8 +72,32 @@ object VoltaLinks {
     private val OWN_PATH_KEYS = VISIBLE_KEYS + TYPE_KEYS
     private val URL_KEYS = listOf("url", "link", "sub", "config", "data")
 
+    fun external(raw: String) = raw.startsWith("happ://", true) || raw.startsWith("incy://", true)
+
+    // External wrappers may carry only subscriptions. Never dispatch nested control actions.
+    private fun externalSubscription(raw: String): Action {
+        val rest = raw.substringAfter("://")
+        val host = rest.substringBefore('/').substringBefore('?').lowercase()
+        if (host.startsWith("crypt") || host.startsWith("encrypt")) return Invalid(R.string.settings_provider_locked)
+        if (host !in IMPORT_HOSTS) return Invalid(R.string.settings_link_no_subscription)
+        val after = rest.drop(host.length)
+        val value = when {
+            after.startsWith('/') -> after.drop(1).let { if (it.contains("://")) it else decode(it) }
+            after.startsWith('?') -> {
+                val params = query(after)
+                URL_KEYS.firstNotNullOfOrNull { params.value(it).takeIf(String::isNotBlank) }.orEmpty()
+            }
+            else -> ""
+        }
+        if (value.any { it.isWhitespace() || it.isISOControl() }) return Invalid(R.string.settings_link_no_subscription)
+        if (value.startsWith("volta://crypt/", true)) return crypt(value.drop("volta://crypt".length))
+        if (!value.startsWith("https://", true) || value.length <= 8) return Invalid(R.string.settings_link_no_subscription)
+        return AddSubscription(url = value, visible = false)
+    }
+
     fun parse(raw: String): Action {
         val t = raw.trim()
+        if (external(t)) return externalSubscription(t)
         OpenFluxLink.unwrap(t)?.let { return ImportContent(it) }
         if (!t.startsWith(SCHEME, ignoreCase = true)) return ImportContent(t)
 

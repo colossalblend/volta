@@ -5,6 +5,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.CheckCircle
+import com.ars3nb.volta.data.model.ServerEntity
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -188,6 +190,15 @@ internal fun AtlasPower(
     }
 }
 
+internal fun pickerLatency(nodes: List<ServerEntity>): Long? = nodes.asSequence()
+    .filter { it.latencyMs > 0 && ServerClassifier.isAutoCandidate(it) }.minOfOrNull { it.latencyMs }
+
+@Composable
+private fun SelectionMark() {
+    Icon(Icons.Rounded.CheckCircle, stringResource(R.string.servers_selected),
+        Modifier.padding(horizontal = 8.dp).size(22.dp), tint = MaterialTheme.colorScheme.primary)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AtlasPicker(
@@ -225,7 +236,8 @@ internal fun AtlasPicker(
             val matching = if (name.contains(term, true) || place.code.equals(term, true)) nodes else
                 nodes.filter { it.remark.contains(term, true) || it.address.contains(term, true) }
             if (matching.isEmpty()) null else Triple(place, name, matching)
-        }
+        }.map { row -> row to pickerLatency(row.third) }
+            .sortedBy { it.second ?: Long.MAX_VALUE }.map { it.first }
     }
     val names = state.subscriptions.associate { it.id to shownSubscriptionName(it) }
     val candidate = chosen?.takeIf { id -> rows.any { row -> row.third.any { it.id == id } } }
@@ -246,7 +258,8 @@ internal fun AtlasPicker(
                 }
                 if (query.isBlank()) item {
                     TextButton(onClick = { onCountry("", group) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.shortcut_auto) + if (country.isEmpty() && mode != ConnectMode.MANUAL) "  ✓" else "")
+                        Text(stringResource(R.string.shortcut_auto))
+                        if (country.isEmpty() && mode != ConnectMode.MANUAL) SelectionMark()
                     }
                 }
                 if (rows.isEmpty()) item { Text(stringResource(R.string.servers_nothing_found_text)) }
@@ -265,7 +278,7 @@ internal fun AtlasPicker(
                                 Text(serversCount(nodes.size), style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (country == place.code) Text("✓  ", color = MaterialTheme.colorScheme.primary)
+                            if (country == place.code) SelectionMark()
                             if (best != null) Column(horizontalAlignment = Alignment.End) {
                                 SignalBars(best)
                                 Text(stringResource(R.string.servers_from_ms, best), style = MaterialTheme.typography.labelSmall)

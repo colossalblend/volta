@@ -278,4 +278,5 @@
     <string name="settings_auto_by_subscription_text">Пад рэжымам на галоўным экране: аўтаматычныя рэжымы могуць выбіраць толькі з сервераў адной падпіскі</string>
     <string name="settings_classic_title">Стары дызайн</string>
     <string name="settings_classic_text">Вялікая кнопка падключэння і пяць укладак</string>
+    <string name="settings_provider_locked">Спасылка зашыфравана для іншай праграмы. Запытайце ў правайдара спасылку volta://crypt/ або HTTPS-падпіску.</string>
 </resources>

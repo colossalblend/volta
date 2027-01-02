@@ -266,4 +266,5 @@
     <string name="settings_auto_by_subscription_text">Басты экрандағы режим астында: автоматты режимдер тек бір жазылымның серверлерінен таңдай алады</string>
     <string name="settings_classic_title">Классикалық дизайн</string>
     <string name="settings_classic_text">Үлкен қосылу түймесі және бес қойынды</string>
+    <string name="settings_provider_locked">Сілтеме басқа қолданба үшін шифрланған. Провайдерден volta://crypt/ сілтемесін немесе HTTPS жазылымын сұраңыз.</string>
 </resources>

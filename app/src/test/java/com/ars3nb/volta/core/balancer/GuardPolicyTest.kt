@@ -10,6 +10,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GuardPolicyTest {
+    @Test fun sleepingPhoneUsesSparseHealthChecks() {
+        assertEquals(300_000L, GuardPolicy.screenOffInterval(false, false))
+        assertEquals(900_000L, GuardPolicy.screenOffInterval(true, false))
+        assertEquals(120_000L, GuardPolicy.screenOffInterval(false, true))
+    }
 
     private fun node(role: ServerRole, protocol: ProtocolType = ProtocolType.VLESS) =
         ServerEntity(remark = "n", address = "a", port = 1, role = role, protocol = protocol)

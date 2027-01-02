@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -182,15 +183,19 @@ fun SettingsScreen(vm: VoltaViewModel, onOpenTab: (String) -> Unit = {}) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (!classic && !tv) item {
-                VoltaCard(contentPadding = 10) {
-                    LinkRow(Icons.Rounded.CloudSync, primary, stringResource(R.string.home_tab_subscriptions), null,
-                        onClick = { onOpenTab(Routes.SUBSCRIPTIONS) })
-                    LinkRow(Icons.Rounded.Dns, primary, stringResource(R.string.home_tab_servers), null,
-                        onClick = { onOpenTab(Routes.SERVERS) })
-                    LinkRow(Icons.Rounded.SyncAlt, primary, stringResource(R.string.home_tab_routing), null,
-                        onClick = { onOpenTab(Routes.ROUTING) })
-                    LinkRow(Icons.Rounded.Public, primary, stringResource(R.string.settings_section_about),
-                        "Volta ${BuildConfig.VERSION_NAME}", onClick = { about = true })
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsTile(Modifier.weight(1f), Icons.Rounded.Dns, stringResource(R.string.home_tab_servers),
+                            state.servers.size.toString(), accent = true) { onOpenTab(Routes.SERVERS) }
+                        SettingsTile(Modifier.weight(1f), Icons.Rounded.CloudSync, stringResource(R.string.home_tab_subscriptions),
+                            state.subscriptions.size.toString()) { onOpenTab(Routes.SUBSCRIPTIONS) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsTile(Modifier.weight(1f), Icons.Rounded.SyncAlt, stringResource(R.string.home_tab_routing),
+                            state.routingProfiles.size.toString()) { onOpenTab(Routes.ROUTING) }
+                        SettingsTile(Modifier.weight(1f), Icons.Rounded.Public, stringResource(R.string.settings_section_about),
+                            BuildConfig.VERSION_NAME) { about = true }
+                    }
                 }
             }
             item {
@@ -482,6 +487,24 @@ fun SettingsScreen(vm: VoltaViewModel, onOpenTab: (String) -> Unit = {}) {
 
 /** Where the user guide lives (the docs site built from site/). */
 private const val HELP_URL = "https://colossalblend.github.io/volta/"
+
+@Composable
+private fun SettingsTile(modifier: Modifier, icon: ImageVector, title: String, figure: String,
+                         accent: Boolean = false, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(24.dp),
+        color = if (accent) scheme.primary else scheme.surface,
+        contentColor = if (accent) scheme.onPrimary else scheme.onSurface) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(figure, style = MaterialTheme.typography.titleMedium)
+                Icon(icon, null, Modifier.size(24.dp))
+            }
+            Text(title, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
 
 
 /** A Quick Settings tile as it will look in the shade; a tap asks Android to add it. */

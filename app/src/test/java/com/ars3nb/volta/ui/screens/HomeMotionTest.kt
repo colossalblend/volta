@@ -33,6 +33,12 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w392dp-h850dp")
 class HomeMotionTest {
+    @Test fun pickerRanksOnlyMeasuredEligibleNodes() {
+        val node = ServerEntity(id = 1, remark = "Italy", address = "test.invalid", port = 443)
+        val groups = listOf(listOf(node.copy(latencyMs = -1)), listOf(node.copy(latencyMs = 320)),
+            listOf(node.copy(latencyMs = 0), node.copy(latencyMs = 37)))
+        assertEquals(listOf(37L, 320L, null), groups.sortedBy { pickerLatency(it) ?: Long.MAX_VALUE }.map(::pickerLatency))
+    }
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test

@@ -86,6 +86,11 @@ object GuardPolicy {
     // ------------------------------------------------------------- schedule
 
     const val BASE_INTERVAL_MS = 2 * 60_000L
+    fun screenOffInterval(saver: Boolean, charging: Boolean): Long = when {
+        charging -> BASE_INTERVAL_MS
+        saver -> 15 * 60_000L
+        else -> 5 * 60_000L
+    }
 
     /**
      * How long until the next check. Two minutes normally; four with Android's battery

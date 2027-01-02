@@ -24,6 +24,9 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -697,11 +700,30 @@ fun ConnectionHeadline(
 fun LiveMeter(
     uptimeText: String,
     traffic: TrafficStats,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tiles: Boolean = false
 ) {
     val palette = VoltaTheme.palette
     val scheme = MaterialTheme.colorScheme
     val figures = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = TABULAR)
+    if (tiles) {
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            RollingText(uptimeText, figures, scheme.onBackground)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (down in listOf(true, false)) {
+                    Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(20.dp), color = scheme.surface) {
+                        Box(Modifier.padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                            SpeedLabel(if (down) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                if (down) traffic.downlinkSpeed else traffic.uplinkSpeed,
+                                if (down) palette.good else scheme.primary, figures)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     Row(
         modifier = modifier.height(26.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -408,6 +408,7 @@ fun HomeContent(
                                 connectedSince = state.connectedSince,
                                 fixedNow = now,
                                 traffic = liveTraffic(),
+                                tiles = atlas,
                                 modifier = Modifier.padding(top = 12.dp)
                             )
                         }
@@ -561,7 +562,7 @@ private val PEEK = 44.dp
  * not the whole home screen. It runs only while the meter is shown (the tunnel is up).
  */
 @Composable
-private fun UptimeMeter(connectedSince: Long, fixedNow: Long?, traffic: TrafficStats, modifier: Modifier) {
+private fun UptimeMeter(connectedSince: Long, fixedNow: Long?, traffic: TrafficStats, modifier: Modifier, tiles: Boolean) {
     var ticking by remember { mutableLongStateOf(System.currentTimeMillis()) }
     if (fixedNow == null && connectedSince > 0) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -577,6 +578,7 @@ private fun UptimeMeter(connectedSince: Long, fixedNow: Long?, traffic: TrafficS
     val now = fixedNow ?: ticking
     LiveMeter(
         uptimeText = formatDuration(if (connectedSince > 0) now - connectedSince else 0),
+        tiles = tiles,
         traffic = traffic,
         modifier = modifier
     )

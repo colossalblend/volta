@@ -260,4 +260,5 @@
     <string name="settings_auto_by_subscription_text">在主屏幕的模式下方：自动模式可以只从一个订阅的服务器中选择</string>
     <string name="settings_classic_title">经典设计</string>
     <string name="settings_classic_text">大号连接按钮和五个标签页</string>
+    <string name="settings_provider_locked">此链接为其他应用加密。请向提供商索取 volta://crypt/ 链接或 HTTPS 订阅。</string>
 </resources>

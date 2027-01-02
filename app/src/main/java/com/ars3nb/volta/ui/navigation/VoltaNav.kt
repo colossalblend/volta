@@ -74,7 +74,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -217,21 +216,7 @@ private fun FullApp(
             bottomBar = {
                 if (showBottomBar) {
                     if (!classic) {
-                        androidx.compose.material3.NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                            listOf(TABS.first(), TABS.last()).forEach { tab ->
-                                val active = tab.route == current
-                                NavigationBarItem(
-                                    selected = active, onClick = { nav.openTab(current, tab.route) },
-                                    icon = { Icon(if (active) tab.chosenIcon else tab.icon, null) },
-                                    label = { Text(stringResource(tab.label)) },
-                                    colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = Color.Transparent
-                                    )
-                                )
-                            }
-                        }
+                        CompactDock(current) { nav.openTab(current, it) }
                     } else VoltaBottomBar(current) { route -> nav.openTab(current, route) }
                 }
             }
@@ -272,6 +257,31 @@ private fun TvApp(
                 contentAlignment = Alignment.TopCenter
             ) {
                 VoltaNavHost(vm, nav, Modifier.widthIn(max = TV_CONTENT_WIDTH).fillMaxSize())
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactDock(current: String?, open: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center) {
+        Row(Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(CircleShape).background(colors.surface)
+            .padding(5.dp).selectableGroup()) {
+            listOf(TABS.first(), TABS.last()).forEach { tab ->
+                val active = current == tab.route
+                val tint = if (active) colors.onPrimary else colors.onSurfaceVariant
+                val fill by animateColorAsState(if (active) colors.primary else Color.Transparent, label = "dock")
+                Row(Modifier.weight(1f).clip(CircleShape).background(fill)
+                    .selectable(selected = active, role = Role.Tab) { open(tab.route) }
+                    .padding(horizontal = 8.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Icon(if (active) tab.chosenIcon else tab.icon, null, Modifier.size(22.dp), tint)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(tab.label), color = tint, style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
             }
         }
     }

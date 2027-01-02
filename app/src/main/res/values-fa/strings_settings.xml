@@ -266,4 +266,5 @@
     <string name="settings_auto_by_subscription_text">زیر حالت در صفحهٔ اصلی: حالت‌های خودکار می‌توانند فقط از سرورهای یک اشتراک انتخاب کنند</string>
     <string name="settings_classic_title">طرح کلاسیک</string>
     <string name="settings_classic_text">دکمه اتصال بزرگ و پنج زبانه</string>
+    <string name="settings_provider_locked">پیوند برای برنامه دیگری رمزگذاری شده است. از ارائه‌دهنده پیوند volta://crypt/ یا اشتراک HTTPS بخواهید.</string>
 </resources>
