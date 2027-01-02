@@ -16,6 +16,31 @@ import com.ars3nb.volta.data.model.ServerEntity
 import com.ars3nb.volta.data.model.ServerRole
 import com.ars3nb.volta.data.model.SiteCategory
 import com.ars3nb.volta.data.model.SiteProbeResult
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+internal suspend fun parallelStartup(
+    servers: List<ServerEntity>, current: ServerEntity?, remembered: Map<BalancerScope, Long>,
+    sites: suspend () -> NetworkProbe.Outcome,
+    race: suspend (List<ServerEntity>) -> PingEngine.RaceOutcome
+): Pair<NetworkProbe.Outcome, List<PingEngine.RaceOutcome>> = coroutineScope {
+    val network = async { sites() }
+    val races = listOf(BalancerScope.NORMAL, BalancerScope.BYPASS).mapNotNull { group ->
+        val pool = AutoBalancer.poolFor(servers, group)
+        val holder = pool.firstOrNull { it.id == current?.id } ?: pool.firstOrNull { it.id == remembered[group] }
+        val known = AutoBalancer.raceContenders(pool, holder, System.currentTimeMillis(), size = 2)
+        val picks = (known + AutoBalancer.raceTiers(pool).firstOrNull().orEmpty()).distinctBy { it.id }.take(2)
+        if (picks.isEmpty()) null else group to async { race(picks) }
+    }.toMap()
+    try {
+        val outcome = network.await()
+        val preferred = AutoBalancer.groupOf(BalancerScope.ALL, outcome.regime)
+        val relevant = races[preferred]?.let { listOf(it) } ?: races.values
+        outcome to if (outcome.portalSuspected) emptyList() else relevant.map { it.await() }
+    } finally {
+        races.values.forEach { it.cancel() }
+    }
+}
 
 /**
  * App-side autobalancer, exposed to the user as three explicit actions.
@@ -120,19 +145,19 @@ class AutoBalancer(
          * than a steady 155), lost samples and recent failures. Ordinary nodes end up
          * within a few ms of their median. -1 when the node never answered.
          */
-        fun effectiveMs(q: Quality, failStreak: Int): Long {
+        fun effectiveMs(q: Quality, failStreak: Int, gaming: Boolean = false): Long {
             if (q.medianMs < 0) return -1
-            return q.medianMs + q.jitterMs / 4 +
-                (q.loss * LOSS_PENALTY_MS).toLong() +
+            return q.medianMs + (if (gaming) q.jitterMs else q.jitterMs / 4) +
+                (q.loss * LOSS_PENALTY_MS * (if (gaming) 2 else 1)).toLong() +
                 failStreak.coerceIn(0, 3) * FAIL_STREAK_PENALTY_MS
         }
 
-        internal fun rank(server: ServerEntity, results: List<PingResult>): Ranked {
+        internal fun rank(server: ServerEntity, results: List<PingResult>, gaming: Boolean = false): Ranked {
             // Never mix a carrier/host handshake into the exit's median or mask its losses.
             val exit = results.filter { it.type == PingType.REAL_DELAY && !it.estimate }
             val samples = exit.ifEmpty { results }
             val quality = quality(samples.map { if (it.success) it.latencyMs else -1L })
-            val figure = effectiveMs(quality, server.failStreak)
+            val figure = effectiveMs(quality, server.failStreak, gaming)
             val ok = figure >= 0
             val confirmed = exit.any { PingEngine.confirmsExchange(it) }
             return Ranked(
@@ -142,6 +167,7 @@ class AutoBalancer(
                 ok = ok,
                 jitterMs = quality.jitterMs,
                 samples = samples.size,
+                successfulSamples = samples.count { it.success && it.latencyMs > 0 },
                 figureMs = figure,
                 confirmed = confirmed
             )
@@ -277,7 +303,8 @@ class AutoBalancer(
         /** This run's figure ([effectiveMs]); the choice is made on it, not on history. */
         val figureMs: Long = latencyMs,
         /** A successful application round trip via this candidate in this run, never an old EWMA. */
-        val confirmed: Boolean = false
+        val confirmed: Boolean = false,
+        val successfulSamples: Int = if (ok) 1 else 0
     ) {
         val score: Long
             get() = when {
@@ -325,7 +352,8 @@ class AutoBalancer(
         instant: Boolean = true,
         /** Only a fresh application exchange on this path and attempt, never the remembered id. */
         confirmedId: Long? = null,
-        startingOnActivePath: Boolean = false
+        startingOnActivePath: Boolean = false,
+        gaming: Boolean = false
     ): Decision {
         val eligible = poolFor(servers, scope)
         if (eligible.isEmpty()) {
@@ -337,7 +365,13 @@ class AutoBalancer(
             return empty(scope, NetworkRegime.UNKNOWN, current, text(R.string.servers_balancer_none_dialable))
         }
 
-        val network = knownNetwork ?: if (scope == BalancerScope.ALL) {
+        val startup = if (startingOnActivePath && quick && scope == BalancerScope.ALL && knownNetwork == null) {
+            onPhase(Phase.PROBING_NETWORK)
+            parallelStartup(dialable, current, remembered, { networkProbe.runFast() }) {
+                pingEngine.raceRanked(it, type = pingType)
+            }
+        } else null
+        val network = knownNetwork ?: startup?.first ?: if (scope == BalancerScope.ALL) {
             onPhase(Phase.PROBING_NETWORK)
             if (quick) networkProbe.runFast() else networkProbe.run()
         } else null
@@ -361,6 +395,19 @@ class AutoBalancer(
         val holder = live ?: pool.firstOrNull { it.id == current?.id }
             ?: remembered[group]?.let { id -> pool.firstOrNull { it.id == id } }
 
+        fun measuredRows(races: List<PingEngine.RaceOutcome>): List<Ranked> {
+            val replies = races.flatMap { it.replies.entries }.associate { it.key to it.value }
+            return pool.mapNotNull { node -> replies[node.id]?.let { rank(node, listOf(it)) } }
+                .filter { it.ok }.sortedWith(compareBy<Ranked> { !it.confirmed }.thenBy { it.latencyMs })
+        }
+        if (startup != null) {
+            val rows = measuredRows(startup.second)
+            rows.firstOrNull()?.let { best ->
+                val why = text(R.string.servers_pick_why_race, best.server.remark, startup.second.sumOf { it.asked }, best.latencyMs)
+                return quickDecision(scope, regime, best.server, current, network, why).copy(ranked = rows)
+            }
+        }
+
         // Connect-time fast path: no full measuring before the tunnel is up. The node that
         // worked last time in this group and the best ones on record race each other
         // (a handshake each, all at once); the first to answer is taken, the remembered
@@ -379,10 +426,8 @@ class AutoBalancer(
                     } else {
                         text(R.string.servers_pick_why_race, pick.remark, race.asked, race.latencyMs)
                     }
-                    val ms = race.latencyMs
-                    val average = if (race.confirmed) blendEwma(pick.ewmaMs, ms) else pick.ewmaMs
                     return quickDecision(scope, regime, pick, current, network, why).copy(
-                        ranked = listOf(Ranked(pick, ms, average, ok = true, confirmed = race.confirmed))
+                        ranked = measuredRows(listOf(race))
                     )
                 }
             }
@@ -398,16 +443,18 @@ class AutoBalancer(
                 } else {
                     text(R.string.servers_balancer_connecting, pick.remark)
                 }
-                val ms = race.latencyMs
-                val average = if (race.confirmed) blendEwma(pick.ewmaMs, ms) else pick.ewmaMs
                 return quickDecision(scope, regime, pick, current, network, why).copy(
-                    ranked = listOf(Ranked(pick, ms, average, ok = true, confirmed = race.confirmed))
+                    ranked = measuredRows(listOf(race))
                 )
             }
         }
 
         onPhase(Phase.MEASURING)
-        val first = if (quick) {
+        val first = if (gaming && !quick && live != null) {
+            val shortlist = (listOf(live) + raceContenders(pool, live, System.currentTimeMillis()) +
+                raceTiers(pool).flatten()).distinctBy { it.id }.take(RACE_SIZE)
+            pingEngine.resample(shortlist, PingType.REAL_DELAY, 1).mapValues { it.value.single() }
+        } else if (quick) {
             pingEngine.pingServersQuick(pool, pingType).toMap()
         } else {
             pingEngine.pingServers(pool, pingType, realDelayTimeoutMs = PingEngine.SWEEP_TIMEOUT_MS).toMap()
@@ -424,16 +471,19 @@ class AutoBalancer(
         val finalists = alive.take(FINALISTS).let { top ->
             if (holder != null && holder in alive && top.none { it.id == holder.id }) top + holder else top
         }
-        if (!quick && finalists.size >= 2) {
+        if (!quick && (finalists.size >= 2 || (gaming && finalists.isNotEmpty()))) {
             onPhase(Phase.REFINING)
             pingEngine.resample(finalists, pingType, REFINE_ROUNDS).forEach { (id, results) ->
                 samples[id]?.addAll(results)
             }
         }
 
-        val ranked = judged.map { rank(it, samples.getValue(it.id)) }.sortedWith(rankOrder)
+        val ranked = judged.map { rank(it, samples.getValue(it.id), gaming) }.sortedWith(rankOrder)
         val guessed = samples.filterValues { results -> results.all { it.estimate } }.keys
-        val selected = select(ranked, holder, pool, guessed, live?.id)
+        val comparable = if (gaming && live != null && !quick) {
+            ranked.filter { it.server.id == live.id || it.successfulSamples >= 2 }
+        } else ranked
+        val selected = select(comparable, holder, pool, guessed, live?.id)
         val switched = selected != null && selected.id != current?.id
 
         return Decision(

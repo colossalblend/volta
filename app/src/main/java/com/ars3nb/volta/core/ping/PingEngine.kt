@@ -206,6 +206,7 @@ class PingEngine(
             }
             val judge = RaceJudge(candidates.size, graceMs, confirmationRanks)
             val confirmed = BooleanArray(candidates.size)
+            val replies = mutableMapOf<Long, PingResult>()
             val events = Channel<Pair<Int, PingResult?>>(candidates.size)
             val start = System.nanoTime()
             fun elapsed() = (System.nanoTime() - start) / 1_000_000
@@ -233,6 +234,7 @@ class PingEngine(
                         val now = elapsed()
                         if (now >= deadlineMs) break
                         confirmed[rank] = result != null && confirmsExchange(result)
+                        if (result != null && result.success && result.latencyMs > 0) replies[candidates[rank].id] = result
                         judge.record(rank, result?.success == true, result?.latencyMs ?: -1, now, confirmed[rank])
                     }
                 } finally {
@@ -246,7 +248,7 @@ class PingEngine(
                 latencyMs = lead?.let(judge::latencyOf) ?: -1,
                 asked = candidates.size,
                 answered = judge.answers,
-                confirmed = lead != null && confirmed[lead]
+                confirmed = lead != null && confirmed[lead], replies = replies
             )
         }
     }
@@ -361,7 +363,8 @@ class PingEngine(
         val latencyMs: Long,
         val asked: Int,
         val answered: Int,
-        val confirmed: Boolean = false
+        val confirmed: Boolean = false,
+        val replies: Map<Long, PingResult> = emptyMap()
     ) {
         companion object {
             val NONE = RaceOutcome(null, -1, 0, 0)

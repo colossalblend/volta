@@ -257,6 +257,9 @@ class VoltaViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val autoRecheck = repo.autoRecheck
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    val gaming = repo.gaming.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val measuredDecision = repo.lastDecision
+    fun setGaming(enabled: Boolean) = viewModelScope.launch { repo.setGaming(enabled) }
     val hideBalancers = repo.hideBalancers
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 

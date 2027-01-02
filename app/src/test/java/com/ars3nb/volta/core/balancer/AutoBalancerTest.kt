@@ -14,8 +14,56 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.awaitCancellation
+import com.ars3nb.volta.core.ping.PingEngine
 
 class AutoBalancerTest {
+    @Test fun portalDiscardsEvenSuccessfulSpeculativeRaces() = runBlocking {
+        val portal = NetworkProbe.Outcome(NetworkRegime.UNKNOWN, emptyList(), 0, 3, 0, 3,
+            observations = mapOf("site" to NetworkProbe.Observation.LOGIN_REQUIRED))
+        val result = parallelStartup(listOf(server(1)), null, emptyMap(), { portal }) {
+            PingEngine.RaceOutcome(it.first(), 20, 1, 1)
+        }
+        assertTrue(result.second.isEmpty())
+    }
+
+    @Test fun startupOverlapsBothGroupsWithSitesAndCancelsUnusedGroup() = runBlocking {
+        val home = listOf(server(1), server(2), server(3))
+        val lte = (4L..6L).map { server(it, ServerRole.BYPASS_WHITELIST) }
+        val started = CompletableDeferred<Unit>()
+        val other = CompletableDeferred<Unit>()
+        val sites = CompletableDeferred<Unit>()
+        var cancelled = false
+        val result = withTimeout(2000) {
+            parallelStartup(home + lte, null, emptyMap(), {
+                sites.complete(Unit); started.await(); other.await()
+                NetworkProbe.Outcome(NetworkRegime.OPEN, emptyList(), 2, 3, 0, 3)
+            }) { group ->
+                assertEquals(2, group.size)
+                sites.await()
+                if (group.first().role == ServerRole.NORMAL) {
+                    started.complete(Unit)
+                    PingEngine.RaceOutcome(group.first(), 30, 2, 1)
+                } else {
+                    other.complete(Unit)
+                    try { awaitCancellation() } finally { cancelled = true }
+                }
+            }
+        }
+        assertTrue(cancelled)
+        assertEquals(ServerRole.NORMAL, result.second.single().winner?.role)
+    }
+
+    @Test fun gamingPrefersStableRepliesAndKeepsDefaultScoring() {
+        val swing = AutoBalancer.quality(listOf(30L, 35L, 105L))
+        val steady = AutoBalancer.quality(listOf(55L, 55L, 55L))
+        assertEquals(53L, AutoBalancer.effectiveMs(swing, 0))
+        assertTrue(AutoBalancer.effectiveMs(swing, 0, true) > AutoBalancer.effectiveMs(steady, 0, true))
+        assertTrue(AutoBalancer.effectiveMs(steady.copy(loss = 0.3), 0, true) > AutoBalancer.effectiveMs(steady.copy(loss = 0.3), 0))
+    }
 
     private fun probe(category: SiteCategory, reachable: Boolean) =
         SiteProbeResult("https://x", "x", category, if (reachable) 40 else -1, reachable)

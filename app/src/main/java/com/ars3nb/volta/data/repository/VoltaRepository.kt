@@ -145,6 +145,13 @@ internal fun recoveryCandidates(servers: List<ServerEntity>, failed: Set<Long>):
     return (home.take(2) + lte.take(2) + available).distinctBy { it.id }.take(4)
 }
 
+internal class FastReserve(val primary: Long, val node: ServerEntity, val route: RepositoryRoute, val at: Long) {
+    fun matches(failed: Long, actual: ServerEntity, path: RepositoryRoute, now: Long) =
+        failed == primary && actual.id != failed && actual.id == node.id && path == route && route.key != null &&
+            now - at in 0L until 180_000L && actual.subscriptionId == node.subscriptionId &&
+            actual.role == node.role && ServerClassifier.stableKey(actual) == ServerClassifier.stableKey(node)
+}
+
 class VoltaRepository(private val context: Context) {
 
     /** Stops with a message the screen shows in its own language (see [UiTextException]). */
@@ -223,6 +230,8 @@ class VoltaRepository(private val context: Context) {
     val refreshOnLaunch = prefs.refreshOnLaunch
     val followNetwork = prefs.followNetwork
     val autoRecheck = prefs.autoRecheck
+    val gaming = prefs.gaming
+    private var reserve: FastReserve? = null
     val hideBalancers = prefs.hideBalancers
     val simpleMode = prefs.simpleMode
     private val currentRegime = MutableStateFlow(NetworkRegime.UNKNOWN.name)
@@ -1309,6 +1318,7 @@ class VoltaRepository(private val context: Context) {
 
     /** Called under gate. Cancellation is synchronous even when a native probe is still unwinding. */
     private fun invalidate(clearRoute: Boolean = false) {
+        reserve = null
         revision++
         revokeGemini()
         pickJob?.cancel()
@@ -1417,10 +1427,7 @@ class VoltaRepository(private val context: Context) {
             }
         }
         val outcome = network ?: if (scope == BalancerScope.ALL && candidates.isNotEmpty()) {
-            networkMemo?.read(attempt.stamp.route, SystemClock.elapsedRealtime(), reuseNetworkMs) ?: run {
-                phase(AutoBalancer.Phase.PROBING_NETWORK)
-                if (quick) probe.runFast() else probe.run()
-            }
+            networkMemo?.read(attempt.stamp.route, SystemClock.elapsedRealtime(), reuseNetworkMs)
         } else null
         val remembered = buildMap {
             prefs.lastGoodHome.first().takeIf { it > 0 }?.let { put(BalancerScope.NORMAL, it) }
@@ -1439,6 +1446,7 @@ class VoltaRepository(private val context: Context) {
             knownNetwork = if (exclude != null) outcome?.copy(regime = NetworkRegime.UNKNOWN) else outcome,
             instant = instant && exclude == null,
             startingOnActivePath = startupPool != null && online() && !isConnected(),
+            gaming = prefs.gaming.first(),
             confirmedId = confirmedId
         )
         attempt.validate()
@@ -1447,8 +1455,9 @@ class VoltaRepository(private val context: Context) {
                 (next.id == confirmedId || (instant && exclude == null && decision.quick && decision.ranked.isEmpty()) ||
                     decision.ranked.any { it.ok && it.server.id == next.id && (exclude == null || it.confirmed) })
         }
+        val measuredNetwork = outcome ?: decision.network
         return Measurement(decision.copy(selected = target, switched = target != null && decision.switched,
-            network = outcome, regime = outcome?.regime ?: decision.regime), outcome, at)
+            network = measuredNetwork, regime = measuredNetwork?.regime ?: decision.regime), measuredNetwork, at)
     }
 
     private suspend fun applyPick(attempt: Attempt, measured: Measurement, connect: Boolean, guard: Boolean = false) {
@@ -1459,6 +1468,15 @@ class VoltaRepository(private val context: Context) {
         } else null
         if (guard && serviceBusy()) return
         attempt.commit(next, decision.scope, measurement = measured, guard = guard)
+        if (connect && next != null) publish(attempt.stamp) {
+            val backup = decision.ranked.firstOrNull { row ->
+                row.ok && row.server.id != next.id && row.server.role == next.role &&
+                    attempt.policy.allows(row.server, decision.scope) && row.server.id !in failedIds
+            }
+            if (backup != null || decision.switched) {
+                reserve = backup?.let { FastReserve(next.id, it.server, attempt.stamp.route, SystemClock.elapsedRealtime()) }
+            }
+        }
         if (plan != null) publish(attempt.stamp) {
             if (!guard || !serviceBusy()) requestTunnel(plan)
         }
@@ -1550,6 +1568,23 @@ class VoltaRepository(private val context: Context) {
         if (attempt.policy.mode == ConnectMode.MANUAL) return null
         if (!prefs.autoFailover.first()) return null
         if (guard && serviceBusy()) return null
+        val saved = synchronized(gate) { reserve.also { reserve = null } }
+        if (saved != null) {
+            val actual = serverDao.getById(saved.node.id)
+            if (actual != null && saved.matches(failedId, actual, attempt.stamp.route, SystemClock.elapsedRealtime()) &&
+                attempt.policy.allows(actual) && ConfigBuilder.canDial(actual)) {
+                attempt.validate()
+                val checked = PingEngine(context, batterySaver = prefs.batterySaver.first())
+                    .raceRanked(listOf(actual), deadlineMs = 1_500L, type = PingType.REAL_DELAY)
+                attempt.validate()
+                if (checked.confirmed && checked.winner?.id == actual.id && prefs.autoFailover.first()) {
+                    val plan = planFor(actual, SwitchOrigin.AUTO)
+                    attempt.commit(actual, guard = guard)
+                    publish(attempt.stamp) { failedIds += failedId; clearNetwork() }
+                    return plan
+                }
+            }
+        }
         publish(attempt.stamp) { clearNetwork() }
         val network = NetworkProbe(prefs.batterySaver.first()).runFast()
         if (!network.hasAnyNetwork || (guard && serviceBusy())) return null
@@ -1714,7 +1749,7 @@ class VoltaRepository(private val context: Context) {
         }
         val next = result.decision.selected ?: throw UiTextException(result.decision.reason, context)
         applyPick(attempt, result, connect = true)
-        if (result.decision.quick) scheduleRefine(attempt.stamp, next.id)
+        if (result.decision.quick || prefs.gaming.first()) scheduleRefine(attempt.stamp, next.id)
         return result.decision
     }
 
@@ -1770,7 +1805,7 @@ class VoltaRepository(private val context: Context) {
             val start = stamp()
             if (start.route != parent.route || start.attempt != parent.attempt || start.liveId != serverId) return@launch
             delay(REFINE_AFTER_CONNECT_MS)
-            if (prefs.autoRecheck.first()) cancellableResult { checkBackground(start, full = true) }
+            if (prefs.autoRecheck.first() || prefs.gaming.first()) cancellableResult { checkBackground(start, full = true) }
         }
     }
 
@@ -1863,15 +1898,17 @@ class VoltaRepository(private val context: Context) {
             }
             return kept
         }
-        if (!full || !prefs.autoRecheck.first()) return null
+        val gaming = prefs.gaming.first()
+        if (!full || (!prefs.autoRecheck.first() && !gaming)) return null
         val power = DeviceState.power(context)
         val now = SystemClock.elapsedRealtime()
         if (!GuardPolicy.fullAllowed(power.batteryLow, power.charging) || !switchLimiter.allow(now)) return null
         val result = measure(attempt, scope, quick = false, confirmedId = live.id)
-        if (serviceBusy()) return null
+        if (serviceBusy() || gaming != prefs.gaming.first()) return null
         val decision = result.decision
         val challenger = decision.ranked.firstOrNull { it.ok && it.server.id == decision.selected?.id }
         val holder = decision.ranked.firstOrNull { it.ok && it.server.id == live.id }
+        if (gaming && decision.switched && (holder == null || holder.successfulSamples < 2)) return null
         if (decision.switched && (challenger?.confirmed != true || holder?.confirmed != true || !AutoBalancer.beats(challenger, holder))) return null
         applyPick(attempt, result, connect = true, guard = true)
         if (decision.switched) switchLimiter.record(now)
@@ -1904,6 +1941,10 @@ class VoltaRepository(private val context: Context) {
     suspend fun setRefreshOnLaunch(v: Boolean) = prefs.setRefreshOnLaunch(v)
     suspend fun setFollowNetwork(v: Boolean) = prefs.setFollowNetwork(v)
     suspend fun setAutoRecheck(v: Boolean) = prefs.setAutoRecheck(v)
+    suspend fun setGaming(v: Boolean) {
+        prefs.setGaming(v)
+        if (v && isConnected()) scheduleRefine(stamp(), liveServerId.value)
+    }
     suspend fun setHideBalancers(v: Boolean) = prefs.setHideBalancers(v)
 
     /** The simple screen has no mode picker, so it always runs in Home+LTE. */

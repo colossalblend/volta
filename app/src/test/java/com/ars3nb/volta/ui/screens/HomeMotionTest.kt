@@ -63,6 +63,8 @@ class HomeMotionTest {
         home(VoltaUiState(selectedServer = node, servers = listOf(node)))
         compose.onNodeWithText("🇮🇹", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Italy №2", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(compose.activity.getString(R.string.servers_filter_gaming), useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Δ", substring = true).assertDoesNotExist()
         compose.onNodeWithText("AI", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("VLESS · TCP", useUnmergedTree = true).assertExists()
     }

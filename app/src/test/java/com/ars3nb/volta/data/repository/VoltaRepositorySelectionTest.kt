@@ -23,6 +23,17 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = Application::class)
 class VoltaRepositorySelectionTest {
+    @Test fun reserveExpiresAndCannotCrossRoutesOrSubscriptionEdits() {
+        val route = RepositoryRoute(1, "wifi")
+        val node = ServerEntity(id = 3, subscriptionId = 7, remark = "Berlin", address = "test.invalid", port = 443)
+        val spare = FastReserve(1, node, route, 100)
+        assertEquals(true, spare.matches(1, node, route, 180099))
+        assertEquals(false, spare.matches(1, node, route, 180100))
+        assertEquals(false, spare.matches(1, node, route.copy(generation = 2), 101))
+        assertEquals(false, spare.matches(1, node.copy(subscriptionId = 8), route, 101))
+        assertEquals(false, spare.matches(1, node.copy(port = 8443), route, 101))
+        assertEquals(false, spare.matches(2, node, route, 101))
+    }
     private val context: Application = RuntimeEnvironment.getApplication()
     private val db = VoltaDatabase.get(context)
     private val dao = db.serverDao()

@@ -158,6 +158,11 @@ fun HomeScreen(
     }
     val live = vm.uiState.collectAsStateWithLifecycle()
     val mode by vm.connectMode.collectAsStateWithLifecycle()
+    val gaming by vm.gaming.collectAsStateWithLifecycle()
+    val measured by vm.measuredDecision.collectAsStateWithLifecycle()
+    val spread = remember(measured, selectedId) {
+        measured?.ranked?.firstOrNull { it.server.id == selectedId && it.confirmed && it.successfulSamples >= 2 }?.jitterMs
+    }
     val phase by vm.connectPhase.collectAsStateWithLifecycle()
     val speed = vm.speedHistory.collectAsStateWithLifecycle()
     val pick by vm.pickSummary.collectAsStateWithLifecycle()
@@ -191,6 +196,9 @@ fun HomeScreen(
         autoBySubscription = bySubscription,
         autoSubscription = autoSubscription,
         onAutoSubscription = vm::setAutoSubscription,
+        gaming = gaming,
+        onGaming = vm::setGaming,
+        spreadMs = spread,
         onToggle = vm::toggleConnect,
         onSelectMode = vm::setConnectMode,
         onOpenServers = onOpenServers,
@@ -251,6 +259,9 @@ fun HomeContent(
     /** The subscription the auto modes pick from; 0: all of them. */
     autoSubscription: Long = 0,
     onAutoSubscription: (Long) -> Unit = {},
+    gaming: Boolean = false,
+    onGaming: (Boolean) -> Unit = {},
+    spreadMs: Long? = null,
     livePing: LiveCheck? = null,
     /** The Gemini line for the server in use (GeminiHomeLine); null leaves it out. */
     gemini: (@Composable () -> Unit)? = null,
@@ -393,6 +404,7 @@ fun HomeContent(
                             ServerCapsule(
                                 server = selected,
                                 livePing = livePing,
+                                spreadMs = spreadMs.takeIf { gaming && state.isConnected && mode != ConnectMode.MANUAL },
                                 presentation = presentation,
                                 subscription = selected?.subscriptionId?.let { subscriptionOf[it] },
                                 manual = mode == ConnectMode.MANUAL,
@@ -407,6 +419,13 @@ fun HomeContent(
                                 onSelect = onSelectMode,
                                 onLteMissing = onLteMissing
                             )
+                            if (mode != ConnectMode.MANUAL) {
+                                VoltaChip(
+                                    text = stringResource(R.string.servers_filter_gaming),
+                                    selected = gaming,
+                                    onClick = { onGaming(!gaming) }
+                                )
+                            }
                             AnimatedVisibility(
                                 visible = limitShown,
                                 enter = fadeIn() + expandVertically(),
@@ -596,6 +615,7 @@ internal fun rememberHomeServer(server: ServerEntity): ServerPresentation {
 private fun ServerCapsule(
     server: ServerEntity?,
     livePing: LiveCheck?,
+    spreadMs: Long?,
     presentation: ServerPresentation?,
     subscription: SubscriptionEntity?,
     manual: Boolean,
@@ -659,6 +679,8 @@ private fun ServerCapsule(
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TABULAR),
                             color = palette.latency(figure)
                         )
+                        if (spreadMs != null) Text("Δ ${formatLatency(screenResources(), spreadMs)}",
+                            style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                     }
                     else -> Spacer(Modifier.size(0.dp))
                 }
